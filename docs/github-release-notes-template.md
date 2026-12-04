@@ -11,26 +11,26 @@
 
 ### 한 줄 요약
 
-DataForge(Proxy) 데스크톱 빌드 — 로컬 모의 API·프록시 설정·업스트림 자동 실행 포함.
+DataForge 데스크톱 빌드 — 로컬 모의 API·더미 응답 연결·프로젝트 서버 자동 실행 포함.
 
 ### 포함 파일 (Assets)
 
 | 파일 | 설명 |
 |------|------|
-| `proxy-X.Y.Z-setup.exe` | Windows x64 설치 프로그램(NSIS) |
-| `proxy-mac-unsigned-arm64.zip` | macOS Apple Silicon용 앱과 `open.mac.command` |
+| `DataForge-X.Y.Z-windows-x64.exe` | Windows x64 포터블 실행 파일 |
+| `DataForge-arm64-macos.zip` | macOS Apple Silicon용 앱과 `open.mac.command` |
 
 두 파일을 모두 첨부해야 릴리즈가 완료됩니다. 실제 파일명이 다르면 표도 함께 수정하세요.
 
 ### 설치 · 실행
 
 - **macOS**: ZIP 압축을 푼 뒤 `open.mac.command`를 더블클릭합니다.
-- **Windows**: `setup.exe` 실행 후 안내에 따라 설치합니다.
+- **Windows**: 내려받은 EXE를 바로 실행합니다. 별도 설치는 필요하지 않습니다.
 
 ### 주요 기능 (이번 빌드 기준)
 
 - 프로젝트·API·JSON 응답 관리 (Electron 시 디스크 저장)
-- **프록시 설정**: 모의 서버 ON/OFF, 포트, 프로토콜 프로필(트랜 ID + responseMessage / 일반 JSON REST)
+- **더미 응답 연결**: 모의 서버 ON/OFF, 포트, 프로토콜 프로필(트랜 ID + responseMessage / 일반 JSON REST)
 - **업스트림 자동 실행**: 백엔드 작업 폴더·포트·(선택) Node 경로·커스텀 명령
 
 ### 문서
@@ -69,7 +69,7 @@ npm run build:release
 - 수정: …
 - 문서: …
 
-**Assets:** macOS `proxy-mac-unsigned-arm64.zip`, Windows `proxy-X.Y.Z-setup.exe`
+**Assets:** macOS `DataForge-arm64-macos.zip`, Windows `DataForge-X.Y.Z-windows-x64.exe`
 
 **문서:** README · docs/project-full-flow-usage.md
 ```

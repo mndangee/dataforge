@@ -55,7 +55,7 @@ export default function DataSettingsCard({ onClose, onBusyChange }: DataSettings
       const result = await resetAllUserData();
       if (!result.ok) {
         const message = result.error.startsWith("restore-failed")
-          ? "프로젝트 서버를 원래 포트로 복구하지 못해 전체 초기화를 중단했습니다. 프록시 연결 상태를 확인해 주세요."
+          ? "프로젝트 서버를 원래 포트로 복구하지 못해 전체 초기화를 중단했습니다. 요청 연결 상태를 확인해 주세요."
           : `전체 사용자 데이터를 초기화하지 못했습니다. (${result.error})`;
         setFullResetInputOpen(false);
         setFullResetText("");
@@ -97,7 +97,7 @@ export default function DataSettingsCard({ onClose, onBusyChange }: DataSettings
         title="모든 사용자 데이터를 초기화할까요?"
         message={(
           <div className="space-y-2 text-left">
-            <p>가져온 프로젝트, API, 더미 응답, 최근 요청 기록과 프록시 설정이 모두 삭제됩니다.</p>
+            <p>가져온 프로젝트, API, 더미 응답, 최근 요청 기록과 연결 설정이 모두 삭제됩니다.</p>
             <p className="font-semibold text-red-700">삭제한 데이터는 복구할 수 없습니다.</p>
           </div>
         )}
@@ -153,7 +153,7 @@ export default function DataSettingsCard({ onClose, onBusyChange }: DataSettings
         <section className="rounded-4 mt-4 flex items-center justify-between gap-5 border border-red-200 bg-red-50/40 p-5">
           <div className="min-w-0">
             <h3 className="typo-body-1-normal font-semibold text-red-900">전체 사용자 데이터 초기화</h3>
-            <p className="typo-body-2-normal mt-2 text-red-800">모든 프로젝트, API, 더미 응답, 요청 기록과 프록시 설정을 삭제합니다.</p>
+            <p className="typo-body-2-normal mt-2 text-red-800">모든 프로젝트, API, 더미 응답, 요청 기록과 연결 설정을 삭제합니다.</p>
           </div>
           <Btn category="secondary" variant size="medium" width={120} className="!border-red-300 !text-red-700 hover:!bg-red-50" disabled={busy} onClick={() => setFullResetConfirmOpen(true)}>
             전체 초기화

@@ -155,7 +155,7 @@ export function isInterceptGatewayMockPortCollision(config: AppProxyConfig): boo
   return config.proxyServer.port === client;
 }
 
-/** 게이트웨이 수신 포트와 업스트림이 같으면 프록시가 자기 자신/잘못된 대상으로 붙음 */
+/** 게이트웨이 수신 포트와 업스트림이 같으면 요청이 자기 자신 또는 잘못된 대상으로 전달됨 */
 export function isInterceptGatewayClientEqualsUpstream(config: AppProxyConfig): boolean {
   const ig = config.interceptGateway;
   if (!ig?.enabled) return false;
@@ -388,7 +388,7 @@ function getAppProxyConfigPath(): string {
   return join(app.getPath("userData"), "proxy-app-config.json");
 }
 
-/** 비정상 종료 복구 시 다음 시작에서 프록시가 다시 자동 점유하지 않도록 런타임 설정만 끈다. */
+/** 비정상 종료 복구 시 다음 시작에서 요청 연결이 다시 자동 점유하지 않도록 런타임 설정만 끈다. */
 export async function disableProxyConfigAfterCrashRecovery(): Promise<void> {
   await mergeAppProxyConfigDisk({
     proxyServer: { enabled: false },
@@ -1050,6 +1050,8 @@ type LooseJsonImportErr = "duplicate-name" | "no-json-files";
 
 type ImportSummary = {
   detectedFormat: "server-dump" | "grouped-json" | "plain-json";
+  projectCount?: number;
+  projectNames?: string[];
   apiCount: number;
   responseCount: number;
   skippedFileCount: number;
@@ -1232,6 +1234,66 @@ async function collectNestedFolderJsonImports(sourceDir: string): Promise<{ fold
   }
   out.sort((a, b) => a.folderName.localeCompare(b.folderName));
   return out;
+}
+
+type JsonImportProjectGroup = {
+  projectDirectory: string;
+  relativePath: string;
+  files: Array<{ absolutePath: string; fileName: string }>;
+};
+
+/**
+ * JSON을 프로젝트 단위로 묶습니다.
+ * `폴더명/폴더명.json` 하나만 있는 폴더는 별도 프로젝트를 만들지 않고 부모 프로젝트에 합칩니다.
+ */
+async function collectJsonImportProjectGroups(sourceDir: string): Promise<JsonImportProjectGroup[]> {
+  const groups: JsonImportProjectGroup[] = [];
+
+  const visit = async (currentDir: string, relativePath: string, skipDirectFiles = false): Promise<void> => {
+    let entries: Dirent[];
+    try {
+      entries = await fs.readdir(currentDir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    const files = skipDirectFiles
+      ? []
+      : (await listJsonFileNamesInDirectory(currentDir)).map((fileName) => ({
+          absolutePath: join(currentDir, fileName),
+          fileName,
+        }));
+    const directories = entries
+      .filter((entry) => entry.isDirectory() && !entry.name.startsWith(".") && entry.name !== "node_modules")
+      .sort((a, b) => a.name.localeCompare(b.name));
+
+    for (const directory of directories) {
+      const childDirectory = join(currentDir, directory.name);
+      const childJsonNames = await listJsonFileNamesInDirectory(childDirectory);
+      const isSingleSameNameJson =
+        childJsonNames.length === 1 &&
+        childJsonNames[0].replace(/\.json$/i, "").trim().toLocaleLowerCase() === directory.name.trim().toLocaleLowerCase();
+      if (isSingleSameNameJson) {
+        files.push({ absolutePath: join(childDirectory, childJsonNames[0]), fileName: childJsonNames[0] });
+      }
+      const childRelativePath = relativePath ? join(relativePath, directory.name) : directory.name;
+      await visit(childDirectory, childRelativePath, isSingleSameNameJson);
+    }
+
+    if (files.length > 0) groups.push({ projectDirectory: currentDir, relativePath, files });
+  };
+
+  await visit(sourceDir, "");
+  groups.sort((a, b) => a.relativePath.localeCompare(b.relativePath));
+  return groups;
+}
+
+async function stageJsonImportGroup(group: JsonImportProjectGroup): Promise<string> {
+  const stagedDirectory = join(tmpdir(), `df-import-group-${randomUUID()}`);
+  await fs.mkdir(stagedDirectory, { recursive: true });
+  for (const file of group.files) {
+    await fs.cp(file.absolutePath, join(stagedDirectory, file.fileName), { preserveTimestamps: true });
+  }
+  return stagedDirectory;
 }
 
 const MAX_INTERFACE_SCAN_FILES_PER_DIR = 120;
@@ -1677,9 +1739,9 @@ async function findChangedApiJsonImports(projectRoot: string, filePaths: string[
  */
 async function importLooseJsonFolderAsProject(
   sourceDir: string,
-  options?: { projectDisplayName?: string; interfaceSearchRoots?: string[] },
+  options?: { projectDisplayName?: string; interfaceSearchRoots?: string[]; includeNestedFolders?: boolean },
 ): Promise<{ ok: true; project: ProjectManifest; summary: ImportSummary } | { ok: false; error: LooseJsonImportErr }> {
-  const nestedPlan = await collectNestedFolderJsonImports(sourceDir);
+  const nestedPlan = options?.includeNestedFolders === false ? [] : await collectNestedFolderJsonImports(sourceDir);
   let entries: Dirent[];
   try {
     entries = await fs.readdir(sourceDir, { withFileTypes: true });
@@ -2000,10 +2062,79 @@ async function importLooseJsonFolderAsProject(
   };
 }
 
+type MultiFolderImportResult = {
+  ok: true;
+  project: ProjectManifest;
+  projects: ProjectManifest[];
+  summary: ImportSummary;
+};
+
+/**
+ * 선택한 루트가 JSON 없이 JSON 하위 폴더만 담고 있으면 폴더마다 작업 공간을 분리합니다.
+ * 각 하위 폴더 안의 JSON은 해당 작업 공간의 개별 API로 등록됩니다.
+ */
+async function importNestedJsonFoldersAsProjects(
+  sourceDir: string,
+  interfaceSearchRoots: string[],
+  rootDisplayName?: string,
+): Promise<MultiFolderImportResult | null> {
+  const groups = await collectJsonImportProjectGroups(sourceDir);
+  const hasNestedJson = groups.some((group) => group.files.some((file) => dirname(file.absolutePath) !== sourceDir));
+  if (!hasNestedJson) return null;
+
+  const projects: ProjectManifest[] = [];
+  const summaries: ImportSummary[] = [];
+  const resultPrefixes: string[] = [];
+  for (const group of groups) {
+    const displayName = group.relativePath
+      ? basename(group.projectDirectory)
+      : rootDisplayName?.trim() || basename(sourceDir).trim() || "imported-project";
+    const stagedDirectory = await stageJsonImportGroup(group);
+    const result = await importLooseJsonFolderAsProject(stagedDirectory, {
+        projectDisplayName: displayName,
+        interfaceSearchRoots: [group.projectDirectory, sourceDir, ...interfaceSearchRoots],
+        includeNestedFolders: false,
+      })
+      .finally(() => fs.rm(stagedDirectory, { recursive: true, force: true }).catch(() => {}));
+    if (!result.ok) continue;
+    projects.push(result.project);
+    summaries.push(result.summary);
+    resultPrefixes.push(group.relativePath || displayName);
+  }
+
+  if (projects.length === 0) return null;
+  const prefixFileResult = (summary: ImportSummary, folderName: string): ImportFileResult[] =>
+    (summary.fileResults ?? []).map((file) => ({ ...file, fileName: `${folderName}/${file.fileName}` }));
+
+  return {
+    ok: true,
+    project: projects[0],
+    projects,
+    summary: {
+      detectedFormat: "grouped-json",
+      projectCount: projects.length,
+      projectNames: projects.map((project) => project.name),
+      apiCount: summaries.reduce((sum, summary) => sum + summary.apiCount, 0),
+      responseCount: summaries.reduce((sum, summary) => sum + summary.responseCount, 0),
+      skippedFileCount: summaries.reduce((sum, summary) => sum + summary.skippedFileCount, 0),
+      defaultCount: summaries.reduce((sum, summary) => sum + summary.defaultCount, 0),
+      testCount: summaries.reduce((sum, summary) => sum + summary.testCount, 0),
+      errorCount: summaries.reduce((sum, summary) => sum + summary.errorCount, 0),
+      metadataMappedApiCount: summaries.reduce((sum, summary) => sum + summary.metadataMappedApiCount, 0),
+      metadataUnmappedApiCount: summaries.reduce((sum, summary) => sum + summary.metadataUnmappedApiCount, 0),
+      metadataUnmappedTrans: [...new Set(summaries.flatMap((summary) => summary.metadataUnmappedTrans))].sort((a, b) => a.localeCompare(b)),
+      validationIssues: summaries.flatMap((summary) => summary.validationIssues ?? []),
+      fileResults: summaries.flatMap((summary, index) => prefixFileResult(summary, resultPrefixes[index])),
+    },
+  };
+}
+
 export type ImportAnalysis = {
   sessionId: string;
   detectedFormat: "dataforge-project" | "server-dump" | "grouped-json" | "plain-json";
   projectName: string;
+  projectCount?: number;
+  projectNames?: string[];
   apiCount: number;
   responseCount: number;
   defaultCount: number;
@@ -2148,6 +2279,7 @@ function countResponseTypes(rows: ApiResponseRowDisk[]): { defaultCount: number;
 async function analyzeImportDirectory(
   sourceDir: string,
   projectNameOverride?: string,
+  includeNestedFolders = true,
 ): Promise<Omit<ImportAnalysis, "sessionId"> | { error: string; validationIssues?: string[] }> {
   const manifestDir = await findProjectDirWithManifest(sourceDir);
   if (manifestDir) {
@@ -2166,7 +2298,7 @@ async function analyzeImportDirectory(
     };
   }
 
-  const nestedPlan = await collectNestedFolderJsonImports(sourceDir);
+  const nestedPlan = includeNestedFolders ? await collectNestedFolderJsonImports(sourceDir) : [];
   let entries: Dirent[];
   try {
     entries = await fs.readdir(sourceDir, { withFileTypes: true });
@@ -2179,6 +2311,36 @@ async function analyzeImportDirectory(
     .sort((a, b) => a.localeCompare(b));
   const serverDumpFiles = nestedPlan.length === 0 ? detectServerDumpFiles(rootJsonNames) : null;
   const projectName = projectNameOverride?.trim() || basename(sourceDir).trim() || "imported-project";
+
+  if (includeNestedFolders) {
+    const groups = await collectJsonImportProjectGroups(sourceDir);
+    const hasNestedJson = groups.some((group) => group.files.some((file) => dirname(file.absolutePath) !== sourceDir));
+    if (hasNestedJson) {
+      const childAnalyses: Array<Omit<ImportAnalysis, "sessionId">> = [];
+      for (const group of groups) {
+        const displayName = group.relativePath ? basename(group.projectDirectory) : projectName;
+        const stagedDirectory = await stageJsonImportGroup(group);
+        const child = await analyzeImportDirectory(stagedDirectory, displayName, false)
+          .finally(() => fs.rm(stagedDirectory, { recursive: true, force: true }).catch(() => {}));
+        if (!("error" in child)) childAnalyses.push(child);
+      }
+      if (childAnalyses.length === 0) return { error: "no-json-files" };
+      const projectNames = childAnalyses.map((analysis) => analysis.projectName);
+      return {
+        detectedFormat: "grouped-json",
+        projectName: projectNames.length > 1 ? `${projectNames[0]} 외 ${projectNames.length - 1}개` : projectNames[0],
+        projectCount: projectNames.length,
+        projectNames,
+        apiCount: childAnalyses.reduce((sum, analysis) => sum + analysis.apiCount, 0),
+        responseCount: childAnalyses.reduce((sum, analysis) => sum + analysis.responseCount, 0),
+        defaultCount: childAnalyses.reduce((sum, analysis) => sum + analysis.defaultCount, 0),
+        testCount: childAnalyses.reduce((sum, analysis) => sum + analysis.testCount, 0),
+        errorCount: childAnalyses.reduce((sum, analysis) => sum + analysis.errorCount, 0),
+        skippedFileCount: childAnalyses.reduce((sum, analysis) => sum + analysis.skippedFileCount, 0),
+        validationIssues: childAnalyses.flatMap((analysis) => analysis.validationIssues ?? []),
+      };
+    }
+  }
 
   if (serverDumpFiles) {
     const grouped = new Map<string, ApiResponseRowDisk[]>();
@@ -2496,7 +2658,7 @@ export function registerProjectFsIpc(): void {
     | { ok: false; error: string }
   > => {
     try {
-      // 실행 중인 프록시와 DataForge가 시작한 프로젝트 서버부터 안전하게 중지한다.
+      // 실행 중인 요청 연결과 DataForge가 시작한 프로젝트 서버부터 안전하게 중지한다.
       await mergeAppProxyConfigDisk({
         proxyServer: { enabled: false },
         interceptGateway: { enabled: false, autoStartUpstream: false },
@@ -2537,7 +2699,7 @@ export function registerProjectFsIpc(): void {
     | { ok: false; error: string }
   > => {
     try {
-      // 데이터 삭제 전에 프록시 프로세스를 중지하고 기존 프로젝트 서버부터 복구한다.
+      // 데이터 삭제 전에 요청 연결 프로세스를 중지하고 기존 프로젝트 서버부터 복구한다.
       await mergeAppProxyConfigDisk({
         proxyServer: { enabled: false },
         interceptGateway: { enabled: false, autoStartUpstream: false },
@@ -2736,6 +2898,12 @@ export function registerProjectFsIpc(): void {
         if (!found) {
           let zipTitle = basename(picked);
           if (zipTitle.toLowerCase().endsWith(".zip")) zipTitle = zipTitle.slice(0, -4);
+          const split = await importNestedJsonFoldersAsProjects(tmpRoot, interfaceSearchRoots, zipTitle);
+          if (split) {
+            await fs.rm(tmpRoot, { recursive: true, force: true }).catch(() => {});
+            cleanupTmp = null;
+            return split;
+          }
           const loose = await importLooseJsonFolderAsProject(tmpRoot, {
             projectDisplayName: zipTitle.trim() || undefined,
             interfaceSearchRoots,
@@ -2799,6 +2967,15 @@ export function registerProjectFsIpc(): void {
       try {
         const st = await fs.stat(srcDir);
         if (st.isDirectory()) {
+          const split = await importNestedJsonFoldersAsProjects(
+            srcDir,
+            interfaceSearchRoots,
+            projectDisplayNameOverride?.trim() || basename(srcDir).trim() || undefined,
+          );
+          if (split) {
+            if (cleanupTmp) await fs.rm(cleanupTmp, { recursive: true, force: true }).catch(() => {});
+            return split;
+          }
           const loose = await importLooseJsonFolderAsProject(srcDir, {
             projectDisplayName: projectDisplayNameOverride?.trim() || basename(srcDir).trim() || undefined,
             interfaceSearchRoots,

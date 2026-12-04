@@ -15,9 +15,9 @@ import { join } from "node:path";
 
 function electronUserDataDir() {
   const p = process.platform;
-  if (p === "darwin") return join(homedir(), "Library", "Application Support", "proxy");
-  if (p === "win32") return join(process.env.APPDATA || join(homedir(), "AppData", "Roaming"), "proxy");
-  return join(homedir(), ".config", "proxy");
+  if (p === "darwin") return join(homedir(), "Library", "Application Support", "DataForge");
+  if (p === "win32") return join(process.env.APPDATA || join(homedir(), "AppData", "Roaming"), "DataForge");
+  return join(homedir(), ".config", "DataForge");
 }
 
 const root = electronUserDataDir();

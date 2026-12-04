@@ -1,6 +1,6 @@
-# 샘플 데이터 조회(fetchSampleData · DEMO.API0001) — 프록시를 사용할 프로젝트 연동 예시
+# 샘플 데이터 조회(fetchSampleData · DEMO.API0001) — DataForge 프로젝트 연동 예시
 
-목표는 `SamplePage.js`의 `btnConfirm` 클릭으로 발생하는 `fetchSampleData`(`tranId: DEMO.API0001`) 호출에서, 연동 프로젝트의 로컬 더미(`server/dummy`)가 아니라 DataForge(proxy)에 저장한 응답을 보이게 하는 것입니다.
+목표는 `SamplePage.js`의 `btnConfirm` 클릭으로 발생하는 `fetchSampleData`(`tranId: DEMO.API0001`) 호출에서, 연동 프로젝트의 로컬 더미(`server/dummy`)가 아니라 DataForge에 저장한 응답을 보이게 하는 것입니다.
 
 이제 모의 서버가 **해당 프로젝트의 요청 형식(`POST /api`)을 직접 처리**합니다.
 
@@ -15,7 +15,7 @@
 
 ## 가장 단순한 사용 모드 (권장)
 
-게이트웨이를 끄고, **프록시를 사용할 프로젝트**가 API를 DataForge 모의 서버로 직접 호출하게 하는 방식입니다.
+게이트웨이를 끄고, **DataForge와 연동할 프로젝트**가 API를 DataForge 모의 서버로 직접 호출하게 하는 방식입니다.
 
 1. DataForge에서 `DEMO.API0001`(또는 `fetchSampleData`) API를 등록하고 기본 응답 저장
 
@@ -30,7 +30,7 @@
 - 모의 서버 사용: ON
 - 모의 서버 포트: 예) `4780`
 - 게이트웨이 사용: OFF
-- (선택) **백엔드 서버 자동 실행**: 앱 설정(`proxy-app-config.json` 등)에서 업스트림 작업 폴더·포트를 지정할 수 있습니다. (UI에서 제거된 경우 설정 파일로만 변경)
+- (선택) **백엔드 서버 자동 실행**: 앱의 연결 설정에서 업스트림 작업 폴더와 포트를 지정할 수 있습니다.
 
 3. 연동 프로젝트 실행 시 API 베이스가 DataForge를 가리키게 설정
 - 예: `http://localhost:4780/api`

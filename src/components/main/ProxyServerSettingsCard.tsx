@@ -206,7 +206,7 @@ export default function ProxyServerSettingsCard({ onClose, onBusyChange }: Proxy
             ? setupErrorFromTechnical("gateway", result.error, "DataForge 연결을 시작하지 못해 기존 프로젝트 서버를 원래 포트로 복구했습니다.")
             : setupErrorFromTechnical("restore", restored.error, "DataForge 연결에 실패했고 기존 서버도 자동으로 복구하지 못했습니다."));
         } else {
-          showError(setupErrorFromTechnical("gateway", result.error, "입력한 설정으로 DataForge 프록시 서버를 시작하지 못했습니다."));
+          showError(setupErrorFromTechnical("gateway", result.error, "입력한 설정으로 DataForge 요청 연결을 시작하지 못했습니다."));
         }
         return;
       }
@@ -240,7 +240,7 @@ export default function ProxyServerSettingsCard({ onClose, onBusyChange }: Proxy
             ? setupErrorFromTechnical("upstream", startError, "프로젝트 서버를 시작하지 못해 기존 서버를 원래 포트로 복구했습니다.")
             : setupErrorFromTechnical("restore", `${startError}${startError ? " / " : ""}${restored.error}`, "DataForge 연결과 기존 서버 자동 복구에 실패했습니다."));
         } else {
-          showError(setupErrorFromTechnical(autoStartDraft ? "upstream" : "gateway", startError, "프록시 서버의 실행 상태를 확인하지 못했습니다."));
+          showError(setupErrorFromTechnical(autoStartDraft ? "upstream" : "gateway", startError, "요청 연결 상태를 확인하지 못했습니다."));
         }
         await reloadStatus();
         return;
@@ -288,7 +288,7 @@ export default function ProxyServerSettingsCard({ onClose, onBusyChange }: Proxy
         const restored = await restoreActiveProxyTakeover();
         if (!restored.ok) showError(setupErrorFromTechnical("restore", restored.error, "DataForge 연결은 중지했지만 기존 프로젝트 서버를 자동으로 복구하지 못했습니다."));
         else updateConnectionStage("idle");
-      } else showError({ stage: "gateway", title: "연결을 끊지 못했습니다", description: "DataForge 프록시 서버를 정상적으로 중지하지 못했습니다.", solution: "잠시 후 다시 시도하고, 계속되면 앱을 재실행해 주세요." });
+      } else showError({ stage: "gateway", title: "연결을 끊지 못했습니다", description: "DataForge 요청 연결을 정상적으로 중지하지 못했습니다.", solution: "잠시 후 다시 시도하고, 계속되면 앱을 재실행해 주세요." });
       await reloadStatus();
     } catch (unexpected) {
       const detail = unexpected instanceof Error ? unexpected.message : String(unexpected);
@@ -339,7 +339,7 @@ export default function ProxyServerSettingsCard({ onClose, onBusyChange }: Proxy
         showError(setupErrorFromTechnical(
           result.error.startsWith("restore-failed") ? "restore" : "gateway",
           result.error,
-          "프록시 설정을 초기화하지 못했습니다.",
+          "연결 설정을 초기화하지 못했습니다.",
         ));
         return;
       }
@@ -356,13 +356,13 @@ export default function ProxyServerSettingsCard({ onClose, onBusyChange }: Proxy
       updateConnectionStage("idle");
       await reloadStatus();
       setResetNotice(result.restored
-        ? "프록시 설정을 초기화하고 프로젝트 서버를 원래 포트로 복구했습니다.\n가져온 프로젝트와 더미 데이터는 그대로 유지됩니다."
-        : "프록시 설정을 기본값으로 초기화했습니다.\n가져온 프로젝트와 더미 데이터는 그대로 유지됩니다.");
+        ? "연결 설정을 초기화하고 프로젝트 서버를 원래 포트로 복구했습니다.\n가져온 프로젝트와 더미 데이터는 그대로 유지됩니다."
+        : "연결 설정을 기본값으로 초기화했습니다.\n가져온 프로젝트와 더미 데이터는 그대로 유지됩니다.");
     } catch (unexpected) {
       showError(setupErrorFromTechnical(
         "gateway",
         unexpected instanceof Error ? unexpected.message : String(unexpected),
-        "프록시 설정 초기화 중 예상하지 못한 오류가 발생했습니다.",
+        "연결 설정 초기화 중 예상하지 못한 오류가 발생했습니다.",
       ));
     } finally {
       setResetConfirmOpen(false);
@@ -401,7 +401,7 @@ export default function ProxyServerSettingsCard({ onClose, onBusyChange }: Proxy
       <ConfirmModal
         isOpen={resetConfirmOpen}
         anchorMain
-        title="프록시 설정을 초기화할까요?"
+        title="연결 설정을 초기화할까요?"
         message={(
           <div className="space-y-2 text-left">
             <p>포트, 서버 폴더, 실행 방법과 자동 연결 설정을 기본값으로 되돌립니다.</p>
@@ -561,7 +561,7 @@ export default function ProxyServerSettingsCard({ onClose, onBusyChange }: Proxy
             </div>
             <div className="flex items-center justify-between gap-4 border-t border-gray-100 pt-4">
               <div>
-                <p className="typo-body-2-normal text-label-normal font-medium">프록시 설정 초기화</p>
+                <p className="typo-body-2-normal text-label-normal font-medium">연결 설정 초기화</p>
                 <p className="typo-caption-1 text-label-assistant mt-1">포트와 서버 실행 설정만 기본값으로 되돌립니다.</p>
               </div>
               <Btn category="secondary" variant size="small" width={112} disabled={saveBusy} onClick={() => setResetConfirmOpen(true)}>초기화</Btn>
@@ -597,7 +597,7 @@ export default function ProxyServerSettingsCard({ onClose, onBusyChange }: Proxy
       </div>
 
       <footer className="border-border-enabled sticky bottom-0 z-10 flex items-center justify-between gap-4 border-t bg-gray-50 px-6 py-3">
-        <p className="typo-caption-1 text-label-assistant">현재 상태: <strong className={running ? "text-emerald-700" : "text-label-normal"}>{running ? "활성 프록시 가동 중" : "연결 대기"}</strong></p>
+        <p className="typo-caption-1 text-label-assistant">현재 상태: <strong className={running ? "text-emerald-700" : "text-label-normal"}>{running ? "더미 응답 연결 중" : "연결 대기"}</strong></p>
         <div className="flex gap-3">
           {running || config.interceptGateway?.enabled ? <Btn category="secondary" variant size="medium" width={120} disabled={saveBusy} onClick={() => void stopProxy()}>연결 끊기</Btn> : null}
           {!running ? <Btn category="primary" size="medium" width={140} disabled={saveBusy || !diskApi} onClick={() => void startProxy()}>{saveBusy ? "연결 중…" : "연결 시작"}</Btn> : null}

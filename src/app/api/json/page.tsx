@@ -670,7 +670,7 @@ export default function ApiJsonPage() {
             </div>
             <div className="flex flex-wrap items-center justify-end gap-3">
               <p className="typo-caption-1 text-label-assistant mr-2 hidden max-w-[360px] text-right 2xl:block">
-                저장은 데이터만 보관하고, 응답으로 사용하면 프록시에 즉시 적용됩니다.
+                저장은 데이터만 보관하고, 응답으로 사용하면 더미 응답 연결에 즉시 적용됩니다.
               </p>
               <Btn
                 category="secondary"

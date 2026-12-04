@@ -24,11 +24,17 @@ export default function ImportProjectResultModal({ isOpen, projectName, summary,
       <div className="px-8 pt-10 pb-8">
         <h2 className="typo-title-3 text-label-normal pr-10 font-bold">더미 데이터 가져오기 완료</h2>
         <p className="typo-body-2-normal text-label-assistant mt-2">
-          <span className="text-label-normal font-semibold">{projectName}</span> 작업 공간에 가져온 결과입니다.
+          <span className="text-label-normal font-semibold">{projectName}</span>
+          {summary?.projectCount && summary.projectCount > 1
+            ? `로 나누어 ${summary.projectCount}개 작업 공간에 저장했습니다.`
+            : " 작업 공간에 가져온 결과입니다."}
         </p>
 
-        <div className="mt-6 grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <div className={`mt-6 grid grid-cols-2 gap-3 ${summary?.projectCount && summary.projectCount > 1 ? "sm:grid-cols-5" : "sm:grid-cols-4"}`}>
           {[
+            ...(summary?.projectCount && summary.projectCount > 1
+              ? [{ label: "프로젝트", value: summary.projectCount, color: "text-label-normal" }]
+              : []),
             { label: "API", value: summary?.apiCount ?? 0, color: "text-[#3478F6]" },
             { label: "더미 응답", value: summary?.responseCount ?? 0, color: "text-[#16A36A]" },
             { label: "건너뜀", value: skipped.length || summary?.skippedFileCount || 0, color: "text-[#9A6500]" },

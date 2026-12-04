@@ -1,7 +1,7 @@
 {
-  "name": "proxy",
-  "version": "0.5.1",
-  "description": "An Electron application with React and TypeScript",
+  "name": "dataforge",
+  "version": "0.5.2",
+  "description": "로컬 API 더미 응답을 관리하고 제공하는 DataForge 데스크톱 앱",
   "license": "UNLICENSED",
   "engines": {
     "node": ">=24 <25"
@@ -34,8 +34,8 @@
     "build": "npm run typecheck && electron-vite build",
     "postinstall": "electron-builder install-app-deps && npm run licenses",
     "build:unpack": "npm run build && electron-builder --dir",
-    "build:win": "npm run build && electron-builder --win --x64",
-    "build:win:arm64": "npm run build && electron-builder --win --arm64",
+    "build:win": "npm run build && electron-builder --win portable --x64",
+    "build:win:arm64": "npm run build && electron-builder --win portable --arm64",
     "build:release": "npm run build:win && npm run bundle:mac:unsigned:arm64",
     "build:mac": "npm run build && electron-builder --mac --arm64",
     "build:mac:unsigned": "npm run build:mac:unsigned:arm64",

@@ -127,10 +127,14 @@ export default function HomePage() {
 
           refreshProjects();
           const summary = imported.summary ?? analysis;
+          const importedProjectCount = imported.projects.length;
           setImportComplete({
-            projectName: imported.project.name,
+            projectName:
+              importedProjectCount > 1
+                ? `${imported.projects[0].name} 외 ${importedProjectCount - 1}개 프로젝트`
+                : imported.project.name,
             projectHref: getProjectHref(imported.project),
-            summary,
+            summary: { ...summary, projectCount: summary.projectCount ?? importedProjectCount },
           });
         } finally {
           importBusyRef.current = false;

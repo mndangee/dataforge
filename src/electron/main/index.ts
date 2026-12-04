@@ -1,5 +1,6 @@
 /// <reference path="./vite-env.d.ts" />
 import { app, shell, BrowserWindow, ipcMain } from "electron";
+import { access, cp, mkdir, writeFile } from "fs/promises";
 import { join } from "path";
 import { electronApp, optimizer, is } from "@electron-toolkit/utils";
 
@@ -20,6 +21,31 @@ let startupInitialization: Promise<void> = Promise.resolve();
 let mainWindow: BrowserWindow | null = null;
 let startupWindow: BrowserWindow | null = null;
 const hasSingleInstanceLock = app.requestSingleInstanceLock();
+
+async function migrateLegacyUserData(): Promise<void> {
+  const currentUserData = app.getPath("userData");
+  const legacyUserData = join(app.getPath("appData"), "proxy");
+  const migrationMarker = join(currentUserData, ".legacy-proxy-data-migrated");
+
+  try {
+    await access(migrationMarker);
+    return;
+  } catch {
+    // 이전 완료 표시가 없으면 기존 DataForge 데이터를 덮어쓰지 않는 범위에서 병합합니다.
+  }
+
+  try {
+    await access(legacyUserData);
+    await mkdir(currentUserData, { recursive: true });
+    await cp(legacyUserData, currentUserData, { recursive: true, force: false, errorOnExist: false });
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== "ENOENT") console.error("[user-data] legacy data migration failed:", error);
+  } finally {
+    await mkdir(currentUserData, { recursive: true });
+    await writeFile(migrationMarker, new Date().toISOString(), "utf-8").catch(() => undefined);
+  }
+}
 
 const STARTUP_SCREEN_HTML = `<!doctype html>
 <html lang="ko">
@@ -161,9 +187,10 @@ if (!hasSingleInstanceLock) {
     mainWindow.focus();
   });
 
-  app.whenReady().then(() => {
+  app.whenReady().then(async () => {
+  await migrateLegacyUserData();
   // Set app user model id for windows
-  electronApp.setAppUserModelId("com.electron");
+  electronApp.setAppUserModelId("io.github.mndangee.dataforge");
 
   // Default open or close DevTools by F12 in development
   // and ignore CommandOrControl + R in production.
@@ -198,7 +225,7 @@ if (!hasSingleInstanceLock) {
           console.error("[startup-recovery]", crashRecovery.error);
           startupRecoveryNotice = {
             type: "error",
-            message: `프로젝트 서버를 자동으로 복구하지 못했습니다.\n\n${crashRecovery.error}\n\n프록시 설정에서 서버 폴더와 실행 방법을 확인한 뒤 다시 연결해 주세요.`,
+            message: `프로젝트 서버를 자동으로 복구하지 못했습니다.\n\n${crashRecovery.error}\n\n연결 설정에서 서버 폴더와 실행 방법을 확인한 뒤 다시 연결해 주세요.`,
           };
         } else {
           startupRecoveryNotice = { type: "success", message: "이전에 전환했던 프로젝트 서버를 원래 포트로 복구했습니다." };
