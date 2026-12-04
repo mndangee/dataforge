@@ -2319,6 +2319,8 @@ export async function updateProjectFavorite(projectId: string, isFavorite: boole
 
 export type ProjectImportSummary = {
   detectedFormat: "dataforge-project" | "server-dump" | "grouped-json" | "plain-json";
+  projectCount?: number;
+  projectNames?: string[];
   apiCount: number;
   responseCount: number;
   skippedFileCount: number;
@@ -2342,6 +2344,8 @@ export type ProjectImportAnalysis = {
   sessionId: string;
   detectedFormat: "dataforge-project" | "server-dump" | "grouped-json" | "plain-json";
   projectName: string;
+  projectCount?: number;
+  projectNames?: string[];
   apiCount: number;
   responseCount: number;
   defaultCount: number;
@@ -2372,22 +2376,24 @@ export async function analyzeSharedProjectImport(sourceKind: "file" | "folder"):
 
 export async function executeSharedProjectImport(
   sessionId: string,
-): Promise<{ ok: true; project: Project; summary?: ProjectImportSummary } | { ok: false; error: string }> {
+): Promise<{ ok: true; project: Project; projects: Project[]; summary?: ProjectImportSummary } | { ok: false; error: string }> {
   const disk = getProjectsApi();
   if (!disk) return { ok: false, error: "electron-only" };
   try {
     const raw = (await disk.executeImport(sessionId)) as {
       ok?: boolean;
       project?: ManifestLike;
+      projects?: ManifestLike[];
       summary?: ProjectImportSummary;
       error?: string;
     };
     if (!raw.ok || !raw.project) return { ok: false, error: raw.error ?? "import-failed" };
     const project = manifestToProject(raw.project);
+    const projects = raw.projects?.map(manifestToProject) ?? [project];
     projectsCache = ((await disk.list()) as unknown[]).map((m) => manifestToProject(m as ManifestLike));
     notifyProjectsChanged();
     await refreshAllProjectApisFromDisk();
-    return { ok: true, project, summary: raw.summary };
+    return { ok: true, project, projects, summary: raw.summary };
   } catch {
     return { ok: false, error: "app-restart-required" };
   }

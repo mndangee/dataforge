@@ -142,11 +142,11 @@ Electron의 `app.getPath("userData")` 아래에 저장합니다.
 
 | 플랫폼 | 예시 |
 | --- | --- |
-| macOS | `~/Library/Application Support/proxy/` |
-| Windows | `%APPDATA%\proxy\` |
-| Linux | `~/.config/proxy/` |
+| macOS | `~/Library/Application Support/DataForge/` |
+| Windows | `%APPDATA%\DataForge\` |
+| Linux | `~/.config/DataForge/` |
 
-새 컴퓨터에는 포트 기본값만 제공되며 프로젝트 경로, 실행 명령과 더미 데이터는 비어 있습니다. 같은 컴퓨터에서 앱만 다시 설치하면 기존 userData가 유지될 수 있습니다.
+새 컴퓨터에는 포트 기본값만 제공되며 프로젝트 경로, 실행 명령과 더미 데이터는 비어 있습니다. 기존 `proxy` 이름의 앱에서 업데이트하면 첫 실행 시 저장 데이터를 DataForge 폴더로 자동 이전합니다.
 
 순수 브라우저 환경에서는 일부 데이터가 localStorage에 저장되지만, 파일 가져오기와 프록시 제어는 Electron 앱에서만 사용할 수 있습니다.
 
@@ -189,14 +189,14 @@ npm run build
 ```
 
 ```bash
-npm run build:win          # Windows x64
-npm run build:win:arm64    # Windows ARM64
+npm run build:win          # Windows x64 포터블 실행 파일
+npm run build:win:arm64    # Windows ARM64 포터블 실행 파일
 npm run build:mac          # macOS ARM64
 npm run build:release      # 릴리즈 필수 산출물: Windows x64 + macOS ARM64
 npm run build:linux
 ```
 
-정식 릴리즈에는 Windows 설치 파일과 macOS 배포 ZIP을 항상 함께 첨부합니다. 한쪽 파일이라도 없으면 릴리즈가 완료된 것으로 보지 않습니다.
+정식 릴리즈에는 설치가 필요 없는 Windows 포터블 실행 파일과 macOS 배포 ZIP을 항상 함께 첨부합니다. 한쪽 파일이라도 없으면 릴리즈가 완료된 것으로 보지 않습니다.
 
 ## 서명하지 않은 macOS 앱 배포
 
@@ -207,10 +207,10 @@ npm run bundle:mac:unsigned:arm64 # Apple Silicon
 npm run bundle:mac:unsigned:x64   # Intel Mac
 ```
 
-생성된 `dist/proxy-mac-unsigned-{아키텍처}.zip`에는 다음 파일이 포함됩니다.
+생성된 `dist/DataForge-{아키텍처}-macos.zip`에는 다음 파일이 포함됩니다.
 
 ```text
-proxy.app
+DataForge.app
 open.mac.command
 README-MAC.txt
 ```

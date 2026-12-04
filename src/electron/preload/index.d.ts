@@ -33,7 +33,8 @@ export interface ProjectFsApi {
     | {
         ok: true;
         project: ProjectManifest;
-        summary?: { detectedFormat: "server-dump" | "grouped-json" | "plain-json"; apiCount: number; responseCount: number; skippedFileCount: number; defaultCount?: number; testCount?: number; errorCount?: number; metadataMappedApiCount?: number; metadataUnmappedApiCount?: number; metadataUnmappedTrans?: string[]; validationIssues?: string[]; fileResults?: Array<{ fileName: string; status: "imported" | "skipped" | "failed"; reason?: string }> };
+        projects?: ProjectManifest[];
+        summary?: { detectedFormat: "server-dump" | "grouped-json" | "plain-json"; projectCount?: number; projectNames?: string[]; apiCount: number; responseCount: number; skippedFileCount: number; defaultCount?: number; testCount?: number; errorCount?: number; metadataMappedApiCount?: number; metadataUnmappedApiCount?: number; metadataUnmappedTrans?: string[]; validationIssues?: string[]; fileResults?: Array<{ fileName: string; status: "imported" | "skipped" | "failed"; reason?: string }> };
       }
     | { ok: false; error: string }
   >;
@@ -44,6 +45,8 @@ export interface ProjectFsApi {
           sessionId: string;
           detectedFormat: "dataforge-project" | "server-dump" | "grouped-json" | "plain-json";
           projectName: string;
+          projectCount?: number;
+          projectNames?: string[];
           apiCount: number;
           responseCount: number;
           defaultCount: number;

@@ -29,6 +29,9 @@ export interface IProjectCardProps {
   setIsLoading?: React.Dispatch<React.SetStateAction<boolean>>;
   /** 즐겨찾기 변경·삭제 등 목록 갱신이 필요할 때 */
   onProjectsChange?: () => void;
+  selectionMode?: boolean;
+  selected?: boolean;
+  onSelectionChange?: (projectId: string, selected: boolean) => void;
 }
 
 export default function ProjectCard(props: IProjectCardProps) {
@@ -40,6 +43,16 @@ export default function ProjectCard(props: IProjectCardProps) {
   const [deleteErrorMessage, setDeleteErrorMessage] = useState("");
   const [exporting, setExporting] = useState(false);
   const projectPath = getProjectHref(project);
+  const selectionMode = props.selectionMode === true;
+  const selected = props.selected === true;
+
+  const openOrSelectProject = () => {
+    if (selectionMode) {
+      props.onSelectionChange?.(project.id, !selected);
+      return;
+    }
+    navigateApp(projectPath);
+  };
 
   const showZipExportModal = (message: string) => setZipExportModal({ open: true, message });
   const closeZipExportModal = () => setZipExportModal({ open: false, message: "" });
@@ -79,13 +92,14 @@ export default function ProjectCard(props: IProjectCardProps) {
       <article
         role="button"
         tabIndex={0}
-        aria-label={`${project.name} 프로젝트 열기`}
-        className="bg-background-white rounded-5 border-border-enabled relative block h-[168px] w-full min-w-0 cursor-pointer border p-6 shadow-sm transition-shadow hover:shadow-md"
-        onClick={() => navigateApp(projectPath)}
+        aria-label={selectionMode ? `${project.name} 프로젝트 ${selected ? "선택 해제" : "선택"}` : `${project.name} 프로젝트 열기`}
+        aria-pressed={selectionMode ? selected : undefined}
+        className={`bg-background-white rounded-5 relative block h-[168px] w-full min-w-0 cursor-pointer border p-6 shadow-sm transition-shadow hover:shadow-md ${selected ? "border-[#3478F6] ring-1 ring-[#3478F6]" : "border-border-enabled"}`}
+        onClick={openOrSelectProject}
         onKeyDown={(event) => {
           if (event.currentTarget === event.target && (event.key === "Enter" || event.key === " ")) {
             event.preventDefault();
-            navigateApp(projectPath);
+            openOrSelectProject();
           }
         }}
       >
@@ -96,7 +110,14 @@ export default function ProjectCard(props: IProjectCardProps) {
               <p className="typo-caption-1 text-label-assistant mt-1 line-clamp-2">{project.description}</p>
             ) : null}
           </div>
-          <button
+          {selectionMode ? (
+            <span
+              aria-hidden="true"
+              className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full border text-sm font-bold ${selected ? "border-[#3478F6] bg-[#3478F6] text-white" : "border-border-enabled bg-white text-transparent"}`}
+            >
+              ✓
+            </span>
+          ) : <button
             type="button"
             aria-label={isFavorite ? "즐겨찾기 해제" : "즐겨찾기에 추가"}
             aria-pressed={isFavorite}
@@ -119,11 +140,11 @@ export default function ProjectCard(props: IProjectCardProps) {
             }}
           >
             {isFavorite ? <FillStarIcon /> : <StarIcon />}
-          </button>
+          </button>}
         </div>
         <div className="typo-body-2-normal text-label-assistant pointer-events-none relative z-10 mt-3">마지막 업데이트 {formatProjectUpdatedLabel(project.updatedAt)}</div>
 
-        <div className="absolute right-6 bottom-6 z-10 flex items-center gap-1">
+        {!selectionMode ? <div className="absolute right-6 bottom-6 z-10 flex items-center gap-1">
           <button
             type="button"
             className="text-label-assistant hover:text-label-neutral flex h-7 w-7 cursor-pointer items-center justify-center rounded border-0 bg-transparent p-0"
@@ -150,7 +171,7 @@ export default function ProjectCard(props: IProjectCardProps) {
           >
             <DeleteIcon />
           </button>
-        </div>
+        </div> : null}
       </article>
 
       <NoticeModal isOpen={zipExportModal.open} onClose={closeZipExportModal} message={zipExportModal.message} />

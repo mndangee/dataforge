@@ -32,6 +32,9 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 
+# eslint
+.eslintcache
+
 # electron-vite / tooling이 만든 일회성 설정 복사본
 electron.vite.config.*.mjs
 

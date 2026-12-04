@@ -107,7 +107,10 @@ export default function RecentRequestsDrawer(): JSX.Element {
   }, []);
 
   useEffect(() => {
-    const syncPath = () => setCurrentPath(getAppPathname());
+    const syncPath = (event?: Event) => {
+      const nextPath = (event as CustomEvent<{ path?: string }> | undefined)?.detail?.path;
+      setCurrentPath(nextPath?.split("?")[0] || getAppPathname());
+    };
     window.addEventListener("hashchange", syncPath);
     window.addEventListener("popstate", syncPath);
     window.addEventListener("dataforge-before-navigate", syncPath);
@@ -162,7 +165,7 @@ export default function RecentRequestsDrawer(): JSX.Element {
 
   const requestGroups = groupRequestsByDate(requests);
   const unreadCount = requests.filter((request) => new Date(request.timestamp).getTime() > seenThroughMs).length;
-  const hideOnDummySettings = currentPath === "/api/json" || /^\/api\/[^/]+$/.test(currentPath);
+  const hideOnDummySettings = currentPath !== "/" && (currentPath === "/api/json" || /^\/api\/[^/]+$/.test(currentPath));
 
   useEffect(() => {
     if (hideOnDummySettings) setOpen(false);

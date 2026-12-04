@@ -1,10 +1,10 @@
-proxy 실행 방법
+DataForge 실행 방법
 ================
 
 1. ZIP 파일의 압축을 완전히 풉니다.
-2. proxy.app과 open.mac.command가 같은 폴더에 있는지 확인합니다.
+2. DataForge.app과 open.mac.command가 같은 폴더에 있는지 확인합니다.
 3. open.mac.command를 더블클릭합니다.
-4. Terminal 창이 열리면 proxy.app이 자동으로 실행됩니다.
+4. Terminal 창이 열리면 DataForge.app이 자동으로 실행됩니다.
 
 주의
 ----
