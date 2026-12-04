@@ -225,7 +225,7 @@ if (!hasSingleInstanceLock) {
           console.error("[startup-recovery]", crashRecovery.error);
           startupRecoveryNotice = {
             type: "error",
-            message: `프로젝트 서버를 자동으로 복구하지 못했습니다.\n\n${crashRecovery.error}\n\n프록시 설정에서 서버 폴더와 실행 방법을 확인한 뒤 다시 연결해 주세요.`,
+            message: `프로젝트 서버를 자동으로 복구하지 못했습니다.\n\n${crashRecovery.error}\n\n연결 설정에서 서버 폴더와 실행 방법을 확인한 뒤 다시 연결해 주세요.`,
           };
         } else {
           startupRecoveryNotice = { type: "success", message: "이전에 전환했던 프로젝트 서버를 원래 포트로 복구했습니다." };

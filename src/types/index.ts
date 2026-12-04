@@ -1,4 +1,4 @@
-/** 프록시를 사용할 프로젝트(연동 앱·클라이언트) 메타 — CORS 등 */
+/** DataForge와 연동할 프로젝트(앱·클라이언트) 메타 — CORS 등 */
 export interface LinkedClientEntry {
   id: string
   label: string
@@ -9,7 +9,7 @@ export interface LinkedClientEntry {
 
 /**
  * 외부 프로젝트가 호출하는 API URL(포트) 앞단에서 저장 응답을 주입하는 게이트웨이.
- * 특정 프로젝트뿐 아니라 동일한 HTTP 프록시 패턴이면 어떤 백엔드에도 쓸 수 있음.
+ * 특정 프로젝트뿐 아니라 동일한 HTTP 요청 중계 패턴이면 어떤 백엔드에도 쓸 수 있음.
  */
 export interface AppProxyInterceptGatewayConfig {
   enabled: boolean
@@ -37,7 +37,7 @@ export interface AppProxyInterceptGatewayConfig {
 /** 모의 응답 프로토콜 프로필 */
 export type MockProfileType = "legacy-tran-envelope" | "generic-json";
 
-/** 앱 공통: 로컬 프록시 HTTP 서버 설정(userData proxy-app-config.json) */
+/** 앱 공통: 로컬 요청 연결 서버 설정(기존 userData 설정 파일과 호환) */
 export interface AppProxyConfig {
   version: number
   proxyServer: {

@@ -155,7 +155,7 @@ export function isInterceptGatewayMockPortCollision(config: AppProxyConfig): boo
   return config.proxyServer.port === client;
 }
 
-/** 게이트웨이 수신 포트와 업스트림이 같으면 프록시가 자기 자신/잘못된 대상으로 붙음 */
+/** 게이트웨이 수신 포트와 업스트림이 같으면 요청이 자기 자신 또는 잘못된 대상으로 전달됨 */
 export function isInterceptGatewayClientEqualsUpstream(config: AppProxyConfig): boolean {
   const ig = config.interceptGateway;
   if (!ig?.enabled) return false;
@@ -388,7 +388,7 @@ function getAppProxyConfigPath(): string {
   return join(app.getPath("userData"), "proxy-app-config.json");
 }
 
-/** 비정상 종료 복구 시 다음 시작에서 프록시가 다시 자동 점유하지 않도록 런타임 설정만 끈다. */
+/** 비정상 종료 복구 시 다음 시작에서 요청 연결이 다시 자동 점유하지 않도록 런타임 설정만 끈다. */
 export async function disableProxyConfigAfterCrashRecovery(): Promise<void> {
   await mergeAppProxyConfigDisk({
     proxyServer: { enabled: false },
@@ -2658,7 +2658,7 @@ export function registerProjectFsIpc(): void {
     | { ok: false; error: string }
   > => {
     try {
-      // 실행 중인 프록시와 DataForge가 시작한 프로젝트 서버부터 안전하게 중지한다.
+      // 실행 중인 요청 연결과 DataForge가 시작한 프로젝트 서버부터 안전하게 중지한다.
       await mergeAppProxyConfigDisk({
         proxyServer: { enabled: false },
         interceptGateway: { enabled: false, autoStartUpstream: false },
@@ -2699,7 +2699,7 @@ export function registerProjectFsIpc(): void {
     | { ok: false; error: string }
   > => {
     try {
-      // 데이터 삭제 전에 프록시 프로세스를 중지하고 기존 프로젝트 서버부터 복구한다.
+      // 데이터 삭제 전에 요청 연결 프로세스를 중지하고 기존 프로젝트 서버부터 복구한다.
       await mergeAppProxyConfigDisk({
         proxyServer: { enabled: false },
         interceptGateway: { enabled: false, autoStartUpstream: false },

@@ -221,7 +221,7 @@
     height: 0;
   }
 
-  /* 프록시 설정 — STATUS pill (컴팩트 캡션 + 상태별 연한 배경) */
+  /* 연결 설정 — STATUS pill (컴팩트 캡션 + 상태별 연한 배경) */
   .proxy-status-pill {
     position: relative;
     display: inline-flex;

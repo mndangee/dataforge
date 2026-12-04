@@ -13,7 +13,7 @@
 | 구분 | 언제? | 실제 저장 |
 |------|--------|-----------|
 | **A. 디스크 (Electron)** | `window.api.projects` 가 있거나, `ipcRenderer.invoke("project-fs:…")` 를 쓸 수 있을 때 | `{userData}/DataForge-projects/{폴더명}/project.json` 등 |
-| **B. localStorage 폴백** | 위 API가 없을 때 (브라우저만 띄운 경우 등) | 키 `proxy-app-projects-v1` 에 JSON 배열 통째로 |
+| **B. localStorage 폴백** | 위 API가 없을 때 (브라우저만 띄운 경우 등) | 프로젝트 저장 키에 JSON 배열 통째로 |
 
 분기 코드 위치: **`src/libs/projects/store.ts`** 의 `getProjectsApi()`, `addProject`, `deleteProject`, `updateProjectFavorite`, `hydrateProjects`.
 
@@ -58,7 +58,7 @@
   - **`project.json`** ← id, name, description, 날짜, isFavorite, folderName 등 전부 기록
   - **`apis/index.json`** ← 빈 배열 `[]` 로 시작
 
-성공 시 렌더러는 **`projectsCache`** 를 최신화하고 **`notifyProjectsChanged()`** → 이벤트 **`proxy-projects-changed`** 로 LNB·홈 등이 다시 그려집니다.
+성공 시 렌더러는 **`projectsCache`** 를 최신화하고 **`notifyProjectsChanged()`** 이벤트로 LNB·홈 등이 다시 그려집니다.
 
 ---
 
@@ -114,8 +114,8 @@ UI 예: **`ProjectCard.tsx`** 의 삭제 버튼.
 [사용자] 생성/삭제/즐겨찾기
     → store.ts (addProject / deleteProject / updateProjectFavorite)
         → (Electron) IPC project-fs:* → project-fs.ts 가 파일 시스템 조작
-        → (브라우저) localStorage proxy-app-projects-v1 배열 덮어쓰기
-    → notifyProjectsChanged() → proxy-projects-changed 이벤트 → UI 갱신
+        → (브라우저) localStorage 프로젝트 배열 덮어쓰기
+    → notifyProjectsChanged() → 프로젝트 변경 이벤트 → UI 갱신
 ```
 
 ```
@@ -160,7 +160,7 @@ npx --yes md-to-pdf docs/data-lifecycle-guide.md
 ## 8. 디버깅 팁
 
 - **“디스크에 저장된 프로젝트가 맞나?”**  
-  macOS 예: `~/Library/Application Support/proxy/DataForge-projects/` (앱 `productName` 에 따라 `proxy` 가 달라질 수 있음).
+  macOS 예: `~/Library/Application Support/DataForge/DataForge-projects/`.
 - **“UI는 왜 안 바뀌지?”**  
   `notifyProjectsChanged()` 가 빠졌는지, `PROJECTS_CHANGED_EVENT` 를 듣는 컴포넌트가 있는지 확인.
 - **“브라우저와 Electron 데이터가 다르다”**  
