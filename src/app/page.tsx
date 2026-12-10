@@ -5,7 +5,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 // Components
 import Header from "@/components/shared/Header";
-import ImportProjectIntroModal from "@/components/common/modals/ImportProjectIntroModal";
 import { ImportProjectResultModal, NoticeModal } from "@/components/common/modals";
 import Modal from "@/components/common/Modal";
 import ProjectsList from "@/components/main/ProjectList";
@@ -29,6 +28,8 @@ import {
   PROJECTS_CHANGED_EVENT,
   readHomeProjectTabFromUrl,
   requestOpenCreateProjectModal,
+  subscribeSharedProjectImportProgress,
+  type ProjectImportProgress,
   type ProjectImportSummary,
 } from "@/libs/projects/store";
 
@@ -36,26 +37,28 @@ import {
 import type { Project } from "@/types";
 
 type HomeProxyConnectionState = "disconnected" | "connected" | "attention";
-const IMPORT_GUIDE_HIDDEN_KEY = "dataforge-import-guide-hidden";
 
 export default function HomePage() {
   const [projects, setProjects] = useState<Project[]>([]);
+  const [projectsHydrated, setProjectsHydrated] = useState(false);
   const [projectTab, setProjectTab] = useState<ProjectTabValue>(() => readHomeProjectTabFromUrl());
   const [importModal, setImportModal] = useState<{ open: boolean; message: string }>({ open: false, message: "" });
   const [importComplete, setImportComplete] = useState<{ projectName: string; projectHref: string; summary: ProjectImportSummary } | null>(null);
-  const [importIntroOpen, setImportIntroOpen] = useState(false);
   const [proxySettingsOpen, setProxySettingsOpen] = useState(false);
   const [proxySettingsBusy, setProxySettingsBusy] = useState(false);
   const [dataSettingsOpen, setDataSettingsOpen] = useState(false);
   const [dataSettingsBusy, setDataSettingsBusy] = useState(false);
   const [startupRecoveryMessage, setStartupRecoveryMessage] = useState("");
   const [proxyConnectionState, setProxyConnectionState] = useState<HomeProxyConnectionState>("disconnected");
+  const [servingFolderName, setServingFolderName] = useState<string | null>(null);
   const [importBusy, setImportBusy] = useState(false);
+  const [importProgress, setImportProgress] = useState<ProjectImportProgress | null>(null);
   const importBusyRef = useRef(false);
 
   const refreshProxyConnectionState = useCallback(async () => {
     const [config, status] = await Promise.all([getAppProxyConfig(), getMockProxyStatus()]);
     const configured = Boolean(config.proxyServer.enabled && config.interceptGateway?.enabled);
+    setServingFolderName(config.proxyServer.servingFolderName ?? null);
     if (!configured) {
       setProxyConnectionState("disconnected");
       return;
@@ -74,8 +77,8 @@ export default function HomePage() {
   const visibleProjects = tabForList === "favorites" ? projects.filter((p) => p.isFavorite) : projects;
 
   useEffect(() => {
-    if (!showProjectTabs && projectTab !== "all") setProjectTab("all");
-  }, [showProjectTabs, projectTab]);
+    if (projectsHydrated && !showProjectTabs && projectTab !== "all") setProjectTab("all");
+  }, [projectsHydrated, showProjectTabs, projectTab]);
 
   const showImportModal = useCallback((message: string) => setImportModal({ open: true, message }), []);
   const closeImportModal = useCallback(() => setImportModal({ open: false, message: "" }), []);
@@ -93,10 +96,9 @@ export default function HomePage() {
       }
       if (error === "electron-only") showImportModal("Electron 앱에서만 더미 데이터를 가져올 수 있습니다.");
       else if (error === "no-json-files") showImportModal("가져올 수 있는 JSON 응답 파일이 없습니다.");
-      else if (error === "invalid-manifest") showImportModal("지원하지 않거나 읽을 수 없는 프로젝트 데이터입니다.");
-      else if (error === "invalid-zip") showImportModal("ZIP을 열거나 압축을 풀 수 없습니다.");
+      else if (error === "invalid-manifest") showImportModal("지원하지 않거나 읽을 수 없는 더미 폴더입니다.");
       else if (error === "duplicate-name") showImportModal(DUPLICATE_PROJECT_NAME_MESSAGE);
-      else if (error === "duplicate-source-folder") showImportModal("이미 동일한 폴더를 가져왔습니다.\n\n기존 프로젝트에서 더미 데이터를 확인해 주세요.");
+      else if (error === "duplicate-source-folder") showImportModal("이미 동일한 폴더를 가져왔습니다.\n\n기존 더미 폴더에서 응답을 확인해 주세요.");
       else if (error === "import-session-not-found") showImportModal("가져오기 정보가 만료되었습니다. 파일을 다시 선택해 주세요.");
       else if (error === "app-restart-required") showImportModal("새 가져오기 기능을 사용하려면 앱을 완전히 종료한 후 다시 실행해 주세요.");
       else showImportModal(`가져오기에 실패했습니다. (${error ?? "알 수 없는 오류"})`);
@@ -105,13 +107,14 @@ export default function HomePage() {
   );
 
   const importProject = useCallback(
-    (sourceKind: "file" | "folder") => {
+    () => {
       if (importBusyRef.current) return;
       importBusyRef.current = true;
       setImportBusy(true);
+      setImportProgress({ percent: 3, label: "가져오기를 준비하고 있습니다." });
       void (async () => {
         try {
-          const analyzed = await analyzeSharedProjectImport(sourceKind);
+          const analyzed = await analyzeSharedProjectImport();
           if (!analyzed.ok) {
             if (analyzed.error === "cancelled") return;
             showImportError(analyzed.error, analyzed.validationIssues);
@@ -131,7 +134,7 @@ export default function HomePage() {
           setImportComplete({
             projectName:
               importedProjectCount > 1
-                ? `${imported.projects[0].name} 외 ${importedProjectCount - 1}개 프로젝트`
+                ? `${imported.projects[0].name} 외 ${importedProjectCount - 1}개 더미 폴더`
                 : imported.project.name,
             projectHref: getProjectHref(imported.project),
             summary: { ...summary, projectCount: summary.projectCount ?? importedProjectCount },
@@ -139,34 +142,38 @@ export default function HomePage() {
         } finally {
           importBusyRef.current = false;
           setImportBusy(false);
+          setImportProgress(null);
         }
       })();
     },
     [refreshProjects, showImportError],
   );
 
-  const handleImportIntroContinue = useCallback(
-    (sourceKind: "file" | "folder", skipNextTime: boolean) => {
-      if (skipNextTime) window.localStorage.setItem(IMPORT_GUIDE_HIDDEN_KEY, "true");
-      setImportIntroOpen(false);
-      importProject(sourceKind);
-    },
-    [importProject],
-  );
-
   const requestProjectImport = useCallback(() => {
-    setImportIntroOpen(true);
+    importProject();
+  }, [importProject]);
+
+  useEffect(() => {
+    return subscribeSharedProjectImportProgress((progress) => {
+      setImportProgress({
+        percent: Math.min(100, Math.max(0, Math.round(progress.percent))),
+        label: progress.label,
+      });
+    });
   }, []);
 
   useEffect(() => {
-    void hydrateProjects();
+    void hydrateProjects().then(() => {
+      refreshProjects();
+      setProjectsHydrated(true);
+    });
     void refreshProxyConnectionState();
     void getStartupProxyRecoveryNotice().then((notice) => {
       if (notice) setStartupRecoveryMessage(notice.message);
     });
     const timer = window.setInterval(() => void refreshProxyConnectionState(), 1500);
     return () => window.clearInterval(timer);
-  }, [refreshProxyConnectionState]);
+  }, [refreshProjects, refreshProxyConnectionState]);
 
   useEffect(() => {
     refreshProjects();
@@ -190,12 +197,29 @@ export default function HomePage() {
         }}
       />
       <NoticeModal isOpen={importModal.open} onClose={closeImportModal} message={importModal.message} />
-      <ImportProjectIntroModal
-        isOpen={importIntroOpen}
-        compact={typeof window !== "undefined" && window.localStorage.getItem(IMPORT_GUIDE_HIDDEN_KEY) === "true"}
-        onClose={() => setImportIntroOpen(false)}
-        onContinue={handleImportIntroContinue}
-      />
+      <Modal isOpen={importBusy && importProgress != null} size="small" panelClassName="max-w-[440px]" anchorMain>
+        <div className="p-7">
+          <div className="flex items-center justify-between gap-4">
+            <h2 className="typo-title-3 text-label-normal font-bold">더미 데이터 가져오는 중</h2>
+            <strong className="text-lg tabular-nums text-[#3478F6]">{importProgress?.percent ?? 0}%</strong>
+          </div>
+          <p className="typo-body-2-normal text-label-assistant mt-3 min-h-6">{importProgress?.label}</p>
+          <div
+            className="mt-5 h-2.5 overflow-hidden rounded-full bg-gray-200"
+            role="progressbar"
+            aria-label="더미 데이터 가져오기 진행률"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={importProgress?.percent ?? 0}
+          >
+            <div
+              className="h-full rounded-full bg-[#3478F6] transition-[width] duration-300 ease-out"
+              style={{ width: `${importProgress?.percent ?? 0}%` }}
+            />
+          </div>
+          <p className="typo-caption-1 text-label-assistant mt-4">가져오기가 끝날 때까지 앱을 종료하지 마세요.</p>
+        </div>
+      </Modal>
       <Modal
         isOpen={proxySettingsOpen}
         onClose={
@@ -235,7 +259,7 @@ export default function HomePage() {
       </Modal>
 
       <div className="flex h-full min-h-0 flex-col overflow-hidden">
-        <Header variant="main" title="Project Management" onImportProject={requestProjectImport} importBusy={importBusy} onCreateProject={requestOpenCreateProjectModal} />
+        <Header variant="main" title="더미 폴더 관리" onImportProject={requestProjectImport} importBusy={importBusy} onCreateProject={requestOpenCreateProjectModal} />
 
         <div className="min-h-0 flex-1 overflow-y-auto">
           <div className="mx-auto w-full max-w-[1600px] px-6">
@@ -267,7 +291,7 @@ export default function HomePage() {
                 </div>
               </div>
               <div className="">
-                <ProjectsList folderId="id" projects={visibleProjects} onProjectsChange={refreshProjects} />
+                <ProjectsList folderId="id" projects={visibleProjects} activeFolderName={servingFolderName} onProjectsChange={refreshProjects} />
                 <HistoryList limit={8} />
               </div>
             </div>

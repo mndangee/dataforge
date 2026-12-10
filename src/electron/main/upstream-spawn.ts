@@ -70,7 +70,7 @@ export async function applyUpstreamSpawnFromConfig(): Promise<void> {
     "";
   if (!dirRaw) {
     upstreamSpawnLastError =
-      "실제 서버 자동 실행: 작업 폴더가 비어 있습니다. 연결 설정의 프로젝트 서버 폴더를 지정하거나 interceptGateway.upstreamWorkdir를 설정하세요.";
+      "실제 서버 자동 실행: 작업 폴더가 비어 있습니다. 연결 설정의 실제 서버 폴더를 지정하거나 interceptGateway.upstreamWorkdir를 설정하세요.";
     return;
   }
 

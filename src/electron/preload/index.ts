@@ -6,12 +6,15 @@ const projects = {
   list: () => ipcRenderer.invoke("project-fs:list"),
   create: (payload: { name: string; description: string; isFavorite: boolean }) => ipcRenderer.invoke("project-fs:create", payload),
   updateFavorite: (payload: { folderName: string; isFavorite: boolean }) => ipcRenderer.invoke("project-fs:updateFavorite", payload),
-  export: (folderName: string) => ipcRenderer.invoke("project-fs:export", folderName),
-  exportZip: (folderName: string) => ipcRenderer.invoke("project-fs:exportZip", folderName),
   import: () => ipcRenderer.invoke("project-fs:import"),
-  analyzeImport: (sourceKind: "file" | "folder") => ipcRenderer.invoke("project-fs:analyzeImport", sourceKind),
+  analyzeImport: () => ipcRenderer.invoke("project-fs:analyzeImport"),
   executeImport: (sessionId: string) => ipcRenderer.invoke("project-fs:executeImport", sessionId),
   cancelImport: (sessionId: string) => ipcRenderer.invoke("project-fs:cancelImport", sessionId),
+  onImportProgress: (listener: (progress: { percent: number; label: string }) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, progress: { percent: number; label: string }): void => listener(progress);
+    ipcRenderer.on("project-fs:importProgress", handler);
+    return () => ipcRenderer.removeListener("project-fs:importProgress", handler);
+  },
   migrateFromLegacy: (legacy: unknown[]) => ipcRenderer.invoke("project-fs:migrateFromLegacy", legacy),
   getRootPath: () => ipcRenderer.invoke("project-fs:getRootPath"),
   deleteFolder: (folderName: string) => ipcRenderer.invoke("project-fs:delete", folderName),
@@ -59,6 +62,7 @@ const projects = {
     };
     mockTranAliases?: Record<string, string> | null;
     mockProfile?: "legacy-tran-envelope" | "generic-json";
+    mockTranFolderSelections?: Record<string, string> | null;
   }) => ipcRenderer.invoke("project-fs:setAppProxyConfig", partial),
   resetProxySettings: () => ipcRenderer.invoke("project-fs:resetProxySettings"),
   resetAllUserData: () => ipcRenderer.invoke("project-fs:resetAllUserData"),
@@ -68,8 +72,6 @@ const projects = {
   getProxyDiagnostics: () => ipcRenderer.invoke("mock-proxy:diagnostics"),
   getRecentProxyRequests: () => ipcRenderer.invoke("mock-proxy:recentRequests"),
   clearRecentProxyRequests: () => ipcRenderer.invoke("mock-proxy:clearRecentRequests"),
-  importApisJsonPick: (folderName: string, options?: { sessionId?: string; conflictPolicy?: "overwrite" | "add" | "skip" }) =>
-    ipcRenderer.invoke("project-fs:importApisJsonPick", folderName, options),
 };
 
 const api = { projects };

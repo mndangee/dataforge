@@ -119,6 +119,17 @@ export function coerceMockTranAliases(raw: unknown): Record<string, string> {
   return out;
 }
 
+function coerceMockTranFolderSelections(raw: unknown): Record<string, string> {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const out: Record<string, string> = {};
+  for (const [tran, folder] of Object.entries(raw as Record<string, unknown>)) {
+    const key = tran.trim();
+    const value = typeof folder === "string" ? folder.trim() : "";
+    if (key && value && isSafeProjectFolderName(value)) out[key] = value;
+  }
+  return out;
+}
+
 const MAX_MOCK_API_LATENCY_MS = 300_000;
 
 export function coerceMockApiLatencyMs(raw: unknown): Record<string, number> {
@@ -284,37 +295,13 @@ async function findProjectDirWithManifest(root: string): Promise<string | null> 
   return null;
 }
 
-type ImportSourceKind = "file" | "folder";
-
-async function pickImportSourcePath(sourceKind?: ImportSourceKind): Promise<string | null> {
-  if (sourceKind) {
-    const pickingDirectory = sourceKind === "folder";
-    const selected = await dialog.showOpenDialog({
-      title: pickingDirectory ? "가져올 더미 데이터 폴더 선택" : "가져올 JSON 또는 ZIP 파일 선택",
-      buttonLabel: "선택",
-      properties: pickingDirectory ? ["openDirectory"] : ["openFile"],
-      ...(pickingDirectory
-        ? {}
-        : {
-            filters: [
-              { name: "더미 데이터", extensions: ["zip", "json"] },
-              { name: "모든 파일", extensions: ["*"] },
-            ],
-          }),
-    });
-    return selected.canceled ? null : (selected.filePaths[0] ?? null);
-  }
-
-  const first = await dialog.showOpenDialog({
-    title: "가져올 프로젝트 (ZIP, project.json 폴더, 루트 JSON 폴더, 또는 하위폴더별 JSON)",
-    properties: ["openFile", "openDirectory"],
-    filters: [
-      { name: "프로젝트", extensions: ["zip", "json"] },
-      { name: "모든 파일", extensions: ["*"] },
-    ],
+async function pickImportSourcePath(): Promise<string | null> {
+  const selected = await dialog.showOpenDialog({
+    title: "가져올 더미 데이터 폴더 선택",
+    buttonLabel: "폴더 선택",
+    properties: ["openDirectory"],
   });
-  if (!first.canceled && first.filePaths[0]) return first.filePaths[0];
-  return null;
+  return selected.canceled ? null : (selected.filePaths[0] ?? null);
 }
 
 function coerceLinkedClients(raw: unknown): LinkedClientEntry[] | undefined {
@@ -495,6 +482,7 @@ function defaultAppProxyConfig(): AppProxyConfig {
     mockTranAliases: {},
     mockApiLatencyMs: {},
     mockActiveApiResponses: {},
+    mockTranFolderSelections: {},
   };
 }
 
@@ -579,6 +567,7 @@ export async function readAppProxyConfigDisk(): Promise<AppProxyConfig> {
     const mockProfile = coerceMockProfile(o.mockProfile);
     const mockApiLatencyMs = coerceMockApiLatencyMs(o.mockApiLatencyMs);
     const mockActiveApiResponses = coerceMockActiveApiResponses(o.mockActiveApiResponses);
+    const mockTranFolderSelections = coerceMockTranFolderSelections(o.mockTranFolderSelections);
 
     return {
       version: o.version === APP_PROXY_CONFIG_VERSION_LEGACY ? APP_PROXY_CONFIG_VERSION : Math.floor(Number(o.version)),
@@ -601,6 +590,7 @@ export async function readAppProxyConfigDisk(): Promise<AppProxyConfig> {
       mockTranAliases,
       mockApiLatencyMs,
       mockActiveApiResponses,
+      mockTranFolderSelections,
     };
   } catch {
     return defaultAppProxyConfig();
@@ -743,6 +733,11 @@ async function mergeAppProxyConfigDisk(partial: unknown): Promise<AppProxyConfig
     mockActiveApiResponses = coerceMockActiveApiResponses(o.mockActiveApiResponses);
   }
 
+  let mockTranFolderSelections = coerceMockTranFolderSelections(cur.mockTranFolderSelections);
+  if ("mockTranFolderSelections" in o) {
+    mockTranFolderSelections = coerceMockTranFolderSelections(o.mockTranFolderSelections);
+  }
+
   const next: AppProxyConfig = {
     version: APP_PROXY_CONFIG_VERSION,
     proxyServer: {
@@ -764,6 +759,7 @@ async function mergeAppProxyConfigDisk(partial: unknown): Promise<AppProxyConfig
     mockTranAliases,
     mockApiLatencyMs,
     mockActiveApiResponses,
+    mockTranFolderSelections,
   };
   await fs.writeFile(getAppProxyConfigPath(), JSON.stringify(next, null, 2), "utf-8");
   return next;
@@ -1545,9 +1541,9 @@ async function importApisFromJsonPaths(
       imported,
       updated,
       skipped,
-      errors: ["프로젝트 정보를 찾지 못했습니다."],
+      errors: ["더미 폴더 정보를 찾지 못했습니다."],
       touchedApiNames,
-      fileResults: filePaths.map((filePath) => ({ fileName: basename(filePath), status: "failed", reason: "프로젝트 정보를 찾지 못했습니다." })),
+      fileResults: filePaths.map((filePath) => ({ fileName: basename(filePath), status: "failed", reason: "더미 폴더 정보를 찾지 못했습니다." })),
     };
   }
   const items = await readApisIndex(projectRoot);
@@ -2538,7 +2534,7 @@ export function registerProjectFsIpc(): void {
 
   ipcMain.handle("project-fs:pickServerDirectory", async (event) => {
     const parentWindow = BrowserWindow.fromWebContents(event.sender);
-    const options = { title: "서버 프로젝트 폴더 선택", properties: ["openDirectory"] as Array<"openDirectory"> };
+    const options = { title: "실제 서버 코드 폴더 선택", properties: ["openDirectory"] as Array<"openDirectory"> };
     const result = parentWindow
       ? await dialog.showOpenDialog(parentWindow, options)
       : await dialog.showOpenDialog(options);
@@ -3023,17 +3019,22 @@ export function registerProjectFsIpc(): void {
     return { ok: true as const, project: imported };
   };
 
-  ipcMain.handle("project-fs:analyzeImport", async (_e, sourceKind: unknown) => {
+  ipcMain.handle("project-fs:analyzeImport", async (event) => {
+    const reportProgress = (percent: number, label: string): void => {
+      if (!event.sender.isDestroyed()) event.sender.send("project-fs:importProgress", { percent, label });
+    };
     clearExpiredImportSessions();
-    const picked = await pickImportSourcePath(sourceKind === "file" || sourceKind === "folder" ? sourceKind : undefined);
+    reportProgress(5, "가져올 데이터를 선택해 주세요.");
+    const picked = await pickImportSourcePath();
     if (!picked) return { ok: false as const, error: "cancelled" };
-    if (sourceKind === "folder") {
-      const importSourcePath = await fs.realpath(picked).catch(() => picked);
-      if (await hasImportedSourceFolder(importSourcePath, basename(picked))) {
-        return { ok: false as const, error: "duplicate-source-folder" };
-      }
+    reportProgress(15, "선택한 폴더를 확인하고 있습니다.");
+    const importSourcePath = await fs.realpath(picked).catch(() => picked);
+    if (await hasImportedSourceFolder(importSourcePath, basename(picked))) {
+      return { ok: false as const, error: "duplicate-source-folder" };
     }
+    reportProgress(25, "API 정보와 JSON 파일을 찾고 있습니다.");
     const interfaceSearchRoots = await resolveImportInterfaceSearchRoots(picked);
+    reportProgress(35, "가져올 데이터를 안전하게 준비하고 있습니다.");
     const plan = await prepareImportPlan(picked, interfaceSearchRoots);
     if ("error" in plan) return { ok: false as const, error: plan.error, validationIssues: plan.validationIssues };
     if (plan.importSourcePath && await hasImportedSourceFolder(plan.importSourcePath, plan.analysis.projectName)) {
@@ -3042,24 +3043,31 @@ export function registerProjectFsIpc(): void {
     }
     const sessionId = randomUUID();
     pendingImportSessions.set(sessionId, { plan, createdAt: Date.now() });
+    reportProgress(55, `${plan.analysis.responseCount}개 응답을 확인했습니다.`);
     return { ok: true as const, analysis: { sessionId, ...plan.analysis } satisfies ImportAnalysis };
   });
 
-  ipcMain.handle("project-fs:executeImport", async (_e, sessionId: unknown) => {
+  ipcMain.handle("project-fs:executeImport", async (event, sessionId: unknown) => {
+    const reportProgress = (percent: number, label: string): void => {
+      if (!event.sender.isDestroyed()) event.sender.send("project-fs:importProgress", { percent, label });
+    };
     clearExpiredImportSessions();
     const id = typeof sessionId === "string" ? sessionId.trim() : "";
     const session = id ? pendingImportSessions.get(id) : undefined;
     if (!session) return { ok: false as const, error: "import-session-not-found" };
     pendingImportSessions.delete(id);
     try {
+      reportProgress(65, "더미 폴더와 API를 생성하고 있습니다.");
       const result = await importPickedSource(
         session.plan.sourcePath,
         session.plan.interfaceSearchRoots,
         session.plan.analysis.projectName,
       );
+      reportProgress(88, "가져온 응답을 저장하고 있습니다.");
       if (result.ok && session.plan.importSourcePath) {
         await rememberImportedSourceFolder(session.plan.importSourcePath, result.project);
       }
+      reportProgress(100, "더미 데이터 가져오기가 완료되었습니다.");
       if (result.ok && !("summary" in result)) return { ...result, summary: session.plan.analysis };
       return result;
     } finally {
@@ -3589,6 +3597,13 @@ export function registerProjectFsIpc(): void {
       await fs.rm(projectRoot, { recursive: true, force: true });
     } catch {
       return { ok: false as const, error: "io-error" };
+    }
+    const config = await readAppProxyConfigDisk();
+    const nextSelections = Object.fromEntries(
+      Object.entries(config.mockTranFolderSelections ?? {}).filter(([, selectedFolder]) => selectedFolder !== name),
+    );
+    if (Object.keys(nextSelections).length !== Object.keys(config.mockTranFolderSelections ?? {}).length) {
+      await mergeAppProxyConfigDisk({ mockTranFolderSelections: nextSelections });
     }
     return { ok: true as const };
   });

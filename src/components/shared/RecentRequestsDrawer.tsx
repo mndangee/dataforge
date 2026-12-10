@@ -6,6 +6,7 @@ import { createPortal } from "react-dom";
 import CloseIcon from "@/assets/svg/CloseIcon";
 import HistoryIcon from "@/assets/svg/HistoryIcon";
 import Btn from "@/components/common/Btn";
+import Modal from "@/components/common/Modal";
 import { ConfirmModal, NoticeModal } from "@/components/common/modals";
 import { getAppPathname, navigateApp } from "@/libs/app-navigation";
 import {
@@ -14,6 +15,7 @@ import {
   getEndpointsForProject,
   getRecentProxyRequests,
   getStoredProjects,
+  setAppProxyConfig,
   type ProxyRequestRecord,
 } from "@/libs/projects/store";
 
@@ -35,17 +37,12 @@ function findRequestApiMetadata(request: ProxyRequestRecord, servingFolderName: 
   const normalizedTranId = tranId.toLowerCase();
 
   const projects = getStoredProjects();
-  const orderedProjects = servingFolderName
-    ? [...projects].sort((a, b) => Number(b.folderName === servingFolderName) - Number(a.folderName === servingFolderName))
-    : projects;
+  const orderedProjects = servingFolderName ? [...projects].sort((a, b) => Number(b.folderName === servingFolderName) - Number(a.folderName === servingFolderName)) : projects;
   for (const project of orderedProjects) {
     const endpoint = getEndpointsForProject(project.id).find((item) => {
       const name = item.name.trim().toLowerCase();
       const tran = item.tran.trim().toLowerCase();
-      return Boolean(
-        (normalizedApiName && name === normalizedApiName)
-        || (normalizedTranId && tran === normalizedTranId),
-      );
+      return Boolean((normalizedApiName && name === normalizedApiName) || (normalizedTranId && tran === normalizedTranId));
     });
     if (endpoint) return { name: endpoint.name.trim(), description: endpoint.description.trim() };
   }
@@ -76,11 +73,12 @@ function groupRequestsByDate(requests: ProxyRequestRecord[]): RequestDateGroup[]
     const date = new Date(request.timestamp);
     const dateStart = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
     const key = `${date.getFullYear()}-${date.getMonth() + 1}-${date.getDate()}`;
-    const label = dateStart === todayStart
-      ? "오늘"
-      : dateStart === yesterdayStart
-        ? "어제"
-        : date.toLocaleDateString("ko-KR", { year: "numeric", month: "long", day: "numeric", weekday: "short" });
+    const label =
+      dateStart === todayStart
+        ? "오늘"
+        : dateStart === yesterdayStart
+          ? "어제"
+          : date.toLocaleDateString("ko-KR", { year: "numeric", month: "long", day: "numeric", weekday: "short" });
     const group = groups.get(key);
     if (group) group.requests.push(request);
     else groups.set(key, { key, label, requests: [request] });
@@ -98,6 +96,10 @@ export default function RecentRequestsDrawer(): JSX.Element {
   const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
   const [clearErrorOpen, setClearErrorOpen] = useState(false);
   const [servingFolderName, setServingFolderName] = useState<string | null>(null);
+  const [folderSelections, setFolderSelections] = useState<Record<string, string>>({});
+  const [selectionTarget, setSelectionTarget] = useState<ProxyRequestRecord | null>(null);
+  const [selectedFolderName, setSelectedFolderName] = useState("");
+  const [selectionSaving, setSelectionSaving] = useState(false);
   const [currentPath, setCurrentPath] = useState(() => getAppPathname());
 
   useEffect(() => {
@@ -126,6 +128,7 @@ export default function RecentRequestsDrawer(): JSX.Element {
       const [next, config] = await Promise.all([getRecentProxyRequests(), getAppProxyConfig()]);
       setRequests(next.filter(isTranApiRequest));
       setServingFolderName(config.proxyServer.servingFolderName ?? null);
+      setFolderSelections(config.mockTranFolderSelections ?? {});
     };
     void reload();
     const timer = window.setInterval(() => void reload(), 1500);
@@ -165,6 +168,7 @@ export default function RecentRequestsDrawer(): JSX.Element {
 
   const requestGroups = groupRequestsByDate(requests);
   const unreadCount = requests.filter((request) => new Date(request.timestamp).getTime() > seenThroughMs).length;
+  const unresolvedSelectionCount = requests.filter((request) => request.selectionRequired && request.tranId && !folderSelections[request.tranId]).length;
   const hideOnDummySettings = currentPath !== "/" && (currentPath === "/api/json" || /^\/api\/[^/]+$/.test(currentPath));
 
   useEffect(() => {
@@ -195,23 +199,118 @@ export default function RecentRequestsDrawer(): JSX.Element {
           setOpen(true);
         }}
       />
-      {!hideOnDummySettings ? <button
-        type="button"
-        className={`bg-background-primary hover:bg-background-primary-hover fixed flex h-14 w-14 cursor-pointer items-center justify-center rounded-full text-white shadow-lg transition-[opacity,transform,box-shadow] duration-200 hover:scale-105 hover:shadow-xl ${open ? "pointer-events-none translate-x-4 opacity-0" : "translate-x-0 opacity-100"}`}
-        style={{ right: 20, bottom: 64, zIndex: 900, backgroundColor: "#0057FF" }}
-        aria-label="최근 요청 패널 열기"
-        title="최근 요청"
-        aria-expanded={open}
-        aria-controls="recent-requests-drawer"
-        onClick={() => setOpen(true)}
+      <Modal
+        isOpen={selectionTarget != null}
+        onClose={
+          selectionSaving
+            ? undefined
+            : () => {
+                setSelectionTarget(null);
+                setOpen(true);
+              }
+        }
+        size="small"
+        panelClassName="max-w-[480px]"
+        anchorMain
       >
-        <HistoryIcon className="h-6 w-6" color="#FFFFFF" />
-        {unreadCount > 0 ? (
-          <span aria-label={`새 요청 ${unreadCount}개`} className="absolute -top-1 -right-1 flex h-6 min-w-6 items-center justify-center rounded-full border-2 border-white bg-red-500 px-1 text-xs leading-none font-bold text-white shadow-sm">
-            {unreadCount > 99 ? "99+" : unreadCount}
-          </span>
-        ) : null}
-      </button> : null}
+        <div className="p-7">
+          <h2 className="typo-title-3 text-label-normal font-bold">사용할 더미 폴더 선택</h2>
+          <p className="typo-body-2-normal text-label-assistant mt-2">동일한 트랜이 여러 더미 폴더에 있습니다. 다음 요청부터 선택한 폴더의 응답을 사용합니다.</p>
+          <p className="typo-body-2-normal text-label-normal mt-4 font-semibold">{selectionTarget?.tranId}</p>
+          <div className="mt-4 space-y-2">
+            {[...(selectionTarget?.candidateFolders ?? [])]
+              .sort((a, b) => {
+                const projects = getStoredProjects();
+                const af = projects.find((project) => project.folderName === a.folderName)?.isFavorite ?? false;
+                const bf = projects.find((project) => project.folderName === b.folderName)?.isFavorite ?? false;
+                return Number(bf) - Number(af) || a.name.localeCompare(b.name, "ko");
+              })
+              .map((candidate) => (
+                <label
+                  key={candidate.folderName}
+                  className={`rounded-3 flex cursor-pointer items-center gap-3 border px-4 py-3 ${selectedFolderName === candidate.folderName ? "border-[#3478F6] bg-blue-50" : "border-border-enabled bg-white"}`}
+                >
+                  <input
+                    type="radio"
+                    name="dummy-folder-selection"
+                    value={candidate.folderName}
+                    checked={selectedFolderName === candidate.folderName}
+                    onChange={() => setSelectedFolderName(candidate.folderName)}
+                  />
+                  <span className="min-w-0 flex-1">
+                    <span className="typo-body-2-normal text-label-normal block truncate font-semibold">{candidate.name}</span>
+                    {candidate.name !== candidate.folderName ? <span className="typo-caption-1 text-label-assistant block truncate">{candidate.folderName}</span> : null}
+                  </span>
+                  {getStoredProjects().find((project) => project.folderName === candidate.folderName)?.isFavorite ? <span className="text-amber-500">★</span> : null}
+                </label>
+              ))}
+          </div>
+          <div className="mt-6 flex gap-3">
+            <Btn
+              category="secondary"
+              variant
+              width="50%"
+              disabled={selectionSaving}
+              onClick={() => {
+                setSelectionTarget(null);
+                setOpen(true);
+              }}
+            >
+              취소
+            </Btn>
+            <Btn
+              category="primary"
+              width="50%"
+              disabled={!selectedFolderName || selectionSaving}
+              onClick={() => {
+                const tranId = selectionTarget?.tranId?.trim();
+                if (!tranId || !selectedFolderName || selectionSaving) return;
+                setSelectionSaving(true);
+                void (async () => {
+                  const next = { ...folderSelections, [tranId]: selectedFolderName };
+                  const saved = await setAppProxyConfig({ mockTranFolderSelections: next });
+                  if (saved.ok) {
+                    setFolderSelections(next);
+                    setSelectionTarget(null);
+                    setOpen(true);
+                  }
+                  setSelectionSaving(false);
+                })();
+              }}
+            >
+              {selectionSaving ? "저장 중" : "이 폴더 사용"}
+            </Btn>
+          </div>
+        </div>
+      </Modal>
+      {!hideOnDummySettings ? (
+        <button
+          type="button"
+          className={`bg-background-primary hover:bg-background-primary-hover fixed flex h-14 w-14 cursor-pointer items-center justify-center rounded-full text-white shadow-lg transition-[opacity,transform,box-shadow] duration-200 hover:scale-105 hover:shadow-xl ${open ? "pointer-events-none translate-x-4 opacity-0" : "translate-x-0 opacity-100"}`}
+          style={{ right: 20, bottom: 64, zIndex: 900, backgroundColor: "#0057FF" }}
+          aria-label="최근 요청 패널 열기"
+          title="최근 요청"
+          aria-expanded={open}
+          aria-controls="recent-requests-drawer"
+          onClick={() => setOpen(true)}
+        >
+          <HistoryIcon className="h-6 w-6" color="#FFFFFF" />
+          {unreadCount > 0 ? (
+            <span
+              aria-label={`새 요청 ${unreadCount}개`}
+              className="absolute -top-1 -right-1 flex h-6 min-w-6 items-center justify-center rounded-full border-2 border-white bg-red-500 px-1 text-xs leading-none font-bold text-white shadow-sm"
+            >
+              {unreadCount > 99 ? "99+" : unreadCount}
+            </span>
+          ) : null}
+          {unresolvedSelectionCount > 0 ? (
+            <span
+              aria-label={`더미 폴더 선택 필요 ${unresolvedSelectionCount}개`}
+              className="absolute -top-0.5 -left-0.5 h-4 w-4 rounded-full border-2 border-white bg-amber-500 shadow-sm"
+            />
+          ) : null}
+        </button>
+      ) : null}
 
       <button
         type="button"
@@ -233,15 +332,12 @@ export default function RecentRequestsDrawer(): JSX.Element {
       >
         <header className="border-border-enabled bg-background-white flex shrink-0 items-center justify-between border-b px-6 py-5">
           <div>
-            <h2 id="recent-requests-drawer-title" className="typo-title-3 text-label-normal font-bold">최근 API 요청</h2>
-            <p className="typo-caption-1 text-label-assistant mt-1">프로젝트를 사용하는 동안 요청을 확인할 수 있습니다.</p>
+            <h2 id="recent-requests-drawer-title" className="typo-title-3 text-label-normal font-bold">
+              최근 API 요청
+            </h2>
+            <p className="typo-caption-1 text-label-assistant mt-1">클라이언트를 사용하는 동안 요청을 확인할 수 있습니다.</p>
           </div>
-          <button
-            type="button"
-            className="hover:bg-background-secondary-weak cursor-pointer rounded p-2 text-neutral-900"
-            aria-label="닫기"
-            onClick={() => setOpen(false)}
-          >
+          <button type="button" className="hover:bg-background-secondary-weak cursor-pointer rounded p-2 text-neutral-900" aria-label="닫기" onClick={() => setOpen(false)}>
             <CloseIcon />
           </button>
         </header>
@@ -250,7 +346,7 @@ export default function RecentRequestsDrawer(): JSX.Element {
           {requests.length === 0 ? (
             <div className="max-w-[280px] text-center">
               <p className="typo-body-1-normal text-label-normal font-semibold">트랜 요청 대기 중</p>
-              <p className="typo-body-2-normal text-label-assistant mt-2 leading-relaxed">프로젝트에서 API를 사용하면 POST /api 요청의 tranId가 여기에 표시됩니다.</p>
+              <p className="typo-body-2-normal text-label-assistant mt-2 leading-relaxed">클라이언트에서 API를 사용하면 POST /api 요청의 tranId가 여기에 표시됩니다.</p>
             </div>
           ) : (
             <div className="space-y-6">
@@ -260,51 +356,73 @@ export default function RecentRequestsDrawer(): JSX.Element {
                     {group.label}
                   </h3>
                   <div className="space-y-3">
-              {group.requests.map((request) => {
-                const resultText = request.result === "mock" ? "더미 응답" : request.result === "upstream" ? "실제 서버" : "실패";
-                const apiMetadata = findRequestApiMetadata(request, servingFolderName);
-                const apiDetailHref = mockApiDetailHref(request, apiMetadata);
-                const canEditMock = Boolean(apiDetailHref);
-                const openMockEditor = (): void => {
-                  if (!apiDetailHref) return;
-                  setOpen(false);
-                  navigateApp(apiDetailHref);
-                };
-                return (
-                  <button
-                    type="button"
-                    key={request.id}
-                    disabled={!canEditMock}
-                    title={canEditMock ? "사용된 더미 데이터 수정" : undefined}
-                    className={`rounded-4 w-full border border-gray-200 bg-white p-4 text-left ${canEditMock ? "hover:border-border-primary hover:bg-background-primary-weak cursor-pointer transition-colors" : "cursor-default"}`}
-                    onClick={openMockEditor}
-                  >
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="min-w-0">
-                        <p className="typo-body-1-normal text-label-normal truncate font-bold" title={request.tranId || "트랜 ID 없음"}>{request.tranId || "트랜 ID 확인 불가"}</p>
-                        {apiMetadata?.name ? (
-                          <p
-                            className="typo-caption-1 text-label-assistant mt-1 truncate"
-                            title={[apiMetadata.name, apiMetadata.description].filter(Boolean).join(" · ")}
-                          >
-                            <span className="text-label-normal font-medium">{apiMetadata.name}</span>
-                            {apiMetadata.description ? <span> · {apiMetadata.description}</span> : null}
-                          </p>
-                        ) : null}
-                        <p className="typo-caption-1 text-label-assistant mt-1">POST /api</p>
-                      </div>
-                      <span className={`typo-caption-1 shrink-0 font-semibold ${request.result === "mock" ? "text-blue-700" : request.result === "upstream" ? "text-emerald-700" : "text-red-700"}`}>{resultText}</span>
-                    </div>
-                    <div className="typo-caption-1 text-label-assistant mt-3 flex flex-wrap items-center gap-x-1.5 gap-y-1">
-                      <span>{new Date(request.timestamp).toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}</span>
-                      <span>·</span><span>{request.statusCode}</span>
-                      <span>·</span><span>{request.durationMs}ms</span>
-                      {request.responseLabel ? <><span>·</span><span>{request.responseLabel}</span></> : null}
-                    </div>
-                    {request.error ? <p className="typo-caption-1 mt-2 text-red-700">{request.error}</p> : null}
-                  </button>
-                );
-              })}
+                    {group.requests.map((request) => {
+                      const resultText = request.result === "mock" ? "더미 응답" : request.result === "upstream" ? "실제 서버" : "실패";
+                      const needsFolderSelection = Boolean(request.selectionRequired && request.tranId && !folderSelections[request.tranId]);
+                      const apiMetadata = findRequestApiMetadata(request, servingFolderName);
+                      const apiDetailHref = mockApiDetailHref(request, apiMetadata);
+                      const canEditMock = Boolean(apiDetailHref);
+                      const openMockEditor = (): void => {
+                        if (!apiDetailHref) return;
+                        setOpen(false);
+                        navigateApp(apiDetailHref);
+                      };
+                      return (
+                        <button
+                          type="button"
+                          key={request.id}
+                          disabled={!canEditMock && !needsFolderSelection}
+                          title={needsFolderSelection ? "사용할 더미 폴더 선택" : canEditMock ? "사용된 더미 데이터 수정" : undefined}
+                          className={`rounded-4 w-full border bg-white p-4 text-left ${needsFolderSelection ? "cursor-pointer border-amber-300 hover:bg-amber-50" : canEditMock ? "hover:border-border-primary hover:bg-background-primary-weak cursor-pointer border-gray-200 transition-colors" : "cursor-default border-gray-200"}`}
+                          onClick={() => {
+                            if (needsFolderSelection) {
+                              setSelectedFolderName("");
+                              setSelectionTarget(request);
+                              setOpen(false);
+                              return;
+                            }
+                            openMockEditor();
+                          }}
+                        >
+                          <div className="flex items-start justify-between gap-3">
+                            <div className="min-w-0">
+                              <p className="typo-body-1-normal text-label-normal truncate font-bold" title={request.tranId || "트랜 ID 없음"}>
+                                {request.tranId || "트랜 ID 확인 불가"}
+                              </p>
+                              {apiMetadata?.name ? (
+                                <p className="typo-caption-1 text-label-assistant mt-1 truncate" title={[apiMetadata.name, apiMetadata.description].filter(Boolean).join(" · ")}>
+                                  <span className="text-label-normal font-medium">{apiMetadata.name}</span>
+                                  {apiMetadata.description ? <span> · {apiMetadata.description}</span> : null}
+                                </p>
+                              ) : null}
+                              <p className="typo-caption-1 text-label-assistant mt-1">POST /api</p>
+                            </div>
+                            <span
+                              className={`typo-caption-1 shrink-0 font-semibold ${needsFolderSelection ? "text-amber-700" : request.result === "mock" ? "text-blue-700" : request.result === "upstream" ? "text-emerald-700" : "text-red-700"}`}
+                            >
+                              {needsFolderSelection ? "더미 폴더 선택 필요" : resultText}
+                            </span>
+                          </div>
+                          <div className="typo-caption-1 text-label-assistant mt-3 flex flex-wrap items-center gap-x-1.5 gap-y-1">
+                            <span>{new Date(request.timestamp).toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}</span>
+                            <span>·</span>
+                            <span>{request.statusCode}</span>
+                            <span>·</span>
+                            <span>{request.durationMs}ms</span>
+                            {request.responseLabel ? (
+                              <>
+                                <span>·</span>
+                                <span>{request.responseLabel}</span>
+                              </>
+                            ) : null}
+                          </div>
+                          {request.error ? <p className="typo-caption-1 mt-2 text-red-700">{request.error}</p> : null}
+                          {needsFolderSelection ? (
+                            <p className="typo-caption-1 mt-2 text-amber-700">{request.candidateFolders?.length ?? 0}개 더미 폴더에서 발견됨 · 눌러서 선택</p>
+                          ) : null}
+                        </button>
+                      );
+                    })}
                   </div>
                 </section>
               ))}
@@ -313,13 +431,21 @@ export default function RecentRequestsDrawer(): JSX.Element {
         </div>
 
         <footer className="border-border-enabled bg-background-white flex shrink-0 gap-3 border-t px-6 py-4">
-          <Btn category="secondary" variant width="100%" disabled={requests.length === 0 || clearing} onClick={() => {
-            setOpen(false);
-            setClearConfirmOpen(true);
-          }}>
+          <Btn
+            category="secondary"
+            variant
+            width="100%"
+            disabled={requests.length === 0 || clearing}
+            onClick={() => {
+              setOpen(false);
+              setClearConfirmOpen(true);
+            }}
+          >
             {clearing ? "지우는 중" : "기록 지우기"}
           </Btn>
-          <Btn category="secondary" variant width="100%" onClick={() => setOpen(false)}>닫기</Btn>
+          {/* <Btn category="secondary" variant width="100%" onClick={() => setOpen(false)}>
+            닫기
+          </Btn> */}
         </footer>
       </aside>
     </>,

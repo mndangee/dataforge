@@ -47,12 +47,6 @@ function highlightJson(value: string) {
   });
 }
 
-function createFileName(title: string) {
-  const trimmed = title.trim();
-  const safeTitle = trimmed.replace(/[<>:"/\\|?*\x00-\x1F]/g, "_");
-  return `${safeTitle || "resource"}.json`;
-}
-
 type QueryConditionRow = { id: string; key: string; value: string };
 
 function createQueryConditionRows(params: Record<string, string> | undefined): QueryConditionRow[] {
@@ -377,7 +371,7 @@ export default function ApiJsonPage() {
     }
     const project = getProjectForApiName(apiKey);
     if (!project) {
-      showNotice("프로젝트에 등록된 API를 찾을 수 없습니다.");
+      showNotice("더미 폴더에 등록된 API를 찾을 수 없습니다.");
       return { ok: false };
     }
     const editorType = responseType.type === "test" ? "test" : responseType.type === "error" ? "error" : "default";
@@ -457,38 +451,6 @@ export default function ApiJsonPage() {
       responseOperationRef.current = false;
       setResponseOperation("idle");
     }
-  };
-
-  const exportJson = () => {
-    const parsedConfig = parseConfigurationJson(configuration);
-    if (!parsedConfig.ok) {
-      showNotice(JSON_FORMAT_NOTICE_MESSAGE);
-      return;
-    }
-    const parsedQueryParams = parseQueryConditionRows(queryConditions);
-    if (!parsedQueryParams.ok) {
-      showNotice("쿼리 조건의 키를 입력하고, 같은 키를 중복해서 사용할 수 없습니다.");
-      return;
-    }
-    const parsedConfiguration = parsedConfig.parsed;
-    const exportPayload = {
-      title: resourceTitle,
-      description,
-      type: responseType.value,
-      configuration: parsedConfiguration,
-      queryParams: parsedQueryParams.value,
-    };
-
-    const blob = new Blob([JSON.stringify(exportPayload, null, 2)], { type: "application/json" });
-    const url = window.URL.createObjectURL(blob);
-    const link = document.createElement("a");
-
-    link.href = url;
-    link.download = createFileName(resourceTitle);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    window.URL.revokeObjectURL(url);
   };
 
   return (
@@ -652,7 +614,6 @@ export default function ApiJsonPage() {
                 </div>
                 <div className="flex items-center gap-2">
                   <Btn category="secondary" variant width={110} onClick={formatConfigurationOnEditorBlur}>포맷 정리</Btn>
-                  <Btn category="secondary" variant width={110} onClick={exportJson}>JSON 추출</Btn>
                 </div>
               </div>
               <div className="min-h-0 flex-1">

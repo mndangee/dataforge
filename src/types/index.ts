@@ -94,6 +94,8 @@ export interface AppProxyConfig {
    * API별 「사용」으로 지정한 활성 응답. 모의 HTTP 서버가 responses-store에서 이 응답을 반환.
    */
   mockActiveApiResponses?: Record<string, MockActiveApiResponseRef>
+  /** 동일 트랜이 여러 더미 폴더에 있을 때 사용자가 선택한 폴더명 */
+  mockTranFolderSelections?: Record<string, string>
 }
 
 /** app-proxy-config — API 상세에서 「사용」한 응답 */

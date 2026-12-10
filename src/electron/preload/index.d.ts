@@ -27,8 +27,6 @@ export interface ProjectFsApi {
   list: () => Promise<ProjectManifest[]>;
   create: (payload: { name: string; description: string; isFavorite: boolean }) => Promise<{ ok: true; project: ProjectManifest } | { ok: false; error: string }>;
   updateFavorite: (payload: { folderName: string; isFavorite: boolean }) => Promise<{ ok: true } | { ok: false; error: string }>;
-  export: (folderName: string) => Promise<{ ok: true; path: string } | { ok: false; error: string }>;
-  exportZip: (folderName: string) => Promise<{ ok: true; path: string } | { ok: false; error: string }>;
   import: () => Promise<
     | {
         ok: true;
@@ -38,7 +36,7 @@ export interface ProjectFsApi {
       }
     | { ok: false; error: string }
   >;
-  analyzeImport: (sourceKind: "file" | "folder") => Promise<
+  analyzeImport: () => Promise<
     | {
         ok: true;
         analysis: {
@@ -64,6 +62,7 @@ export interface ProjectFsApi {
   >;
   executeImport: (sessionId: string) => ReturnType<ProjectFsApi["import"]>;
   cancelImport: (sessionId: string) => Promise<{ ok: true } | { ok: false; error: string }>;
+  onImportProgress: (listener: (progress: { percent: number; label: string }) => void) => () => void;
   migrateFromLegacy: (legacy: unknown[]) => Promise<{ ok: true; count: number } | { ok: false; error: string }>;
   getRootPath: () => Promise<string>;
   deleteFolder: (folderName: string) => Promise<{ ok: true } | { ok: false; error: string }>;
@@ -131,6 +130,7 @@ export interface ProjectFsApi {
       };
       mockTranAliases?: Record<string, string> | null;
       mockProfile?: "legacy-tran-envelope" | "generic-json";
+      mockTranFolderSelections?: Record<string, string> | null;
     },
   ) => Promise<{ ok: true; config: AppProxyConfig } | { ok: false; error: string }>;
   resetProxySettings: () => Promise<
@@ -173,15 +173,10 @@ export interface ProjectFsApi {
     responseValue?: string;
     editorType?: "default" | "test" | "error";
     error?: string;
+    selectionRequired?: boolean;
+    candidateFolders?: Array<{ folderName: string; name: string }>;
   }>>;
   clearRecentProxyRequests: () => Promise<{ ok: true }>;
-  importApisJsonPick: (
-    folderName: string,
-    options?: { sessionId?: string; conflictPolicy?: "overwrite" | "add" | "skip" },
-  ) => Promise<
-    | { ok: true; imported: number; updated: number; skipped: number; touchedApiNames: string[]; errors: string[]; fileResults: Array<{ fileName: string; status: "imported" | "skipped" | "failed"; reason?: string }> }
-    | { ok: false; error: string; errors?: string[]; sessionId?: string; conflictFiles?: string[] }
-  >;
 }
 
 export {};

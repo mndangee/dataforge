@@ -43,7 +43,7 @@ export default function Header({ className = "", variant = "sub", ...props }: He
               <div className="flex shrink-0 flex-wrap items-center justify-end gap-3">
                 {props.onCreateProject != null && (
                   <Btn category="secondary" variant size="medium" onClick={props.onCreateProject} width={MAIN_HEADER_ACTION_BTN_WIDTH}>
-                    빈 프로젝트 만들기
+                    빈 더미 폴더 만들기
                   </Btn>
                 )}
                 {props.onImportProject != null && (

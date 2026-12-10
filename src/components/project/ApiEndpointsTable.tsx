@@ -1,7 +1,7 @@
 "use client";
 
 // React
-import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 // Assets
 import EditIcon from "@/assets/svg/EditIcon";
@@ -9,16 +9,13 @@ import DeleteIcon from "@/assets/svg/DeleteIcon";
 import ExpandArrowIcon from "@/assets/svg/ExpandArrowIcon";
 
 // Components
-import type { checkBoxObjectType } from "@/components/common/CheckBox";
 import MethodTag from "@/components/common/MethodTag";
 import { ConfirmModal, NoticeModal } from "@/components/common/modals";
 import Table from "@/components/shared/Table";
 
 // Libs
 import { navigateApp } from "@/libs/app-navigation";
-import { slugify } from "@/libs/datadummy/home";
 import {
-  buildApiEndpointsExportBundle,
   deleteProjectApiEndpoint,
   formatAddApiUserError,
   formatApiEndpointTableDate,
@@ -42,37 +39,6 @@ type HttpMethod = "GET" | "POST" | "PUT" | "DELETE" | "PATCH";
 const apiHeaderRowClass = "typo-body-2-normal border-border-enabled bg-gray-50 text-label-normal flex min-h-12 items-center rounded-t-4 border-b font-semibold";
 
 const apiBodyRowClass = "items-center typo-body-2-normal border-b border-gray-100 text-label-normal flex min-h-14 max-h-none border-t-0 py-3 last:rounded-b-4 last:border-b-0";
-
-function safeExportFileBase(project: Project): string {
-  const raw = project.folderName?.trim() || slugify(project.name) || "project";
-  return raw.replace(/[<>:"/\\|?*\x00-\x1F]/g, "_").slice(0, 80) || "project";
-}
-
-function downloadJson(filename: string, data: unknown) {
-  const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json;charset=utf-8" });
-  downloadBlob(filename, blob);
-}
-
-function downloadBlob(filename: string, blob: Blob) {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  URL.revokeObjectURL(url);
-}
-
-function safeExportApiFileName(name: string): string {
-  const t = name.trim() || "api";
-  return t.replace(/[<>:"/\\|?*\x00-\x1F]/g, "_").slice(0, 160) || "api";
-}
-
-export type ApiEndpointsTableHandle = {
-  /** Checked rows only — JSON bundle download */
-  exportSelected: () => void;
-};
 
 interface ApiEndpointsTableProps {
   endpoints: ApiEndpoint[];
@@ -229,14 +195,13 @@ function buildHeader(params: {
   ];
 }
 
-const ApiEndpointsTable = forwardRef<ApiEndpointsTableHandle, ApiEndpointsTableProps>(function ApiEndpointsTable({ endpoints, project, onListChange, onEdit }, ref) {
+export default function ApiEndpointsTable({ endpoints, project, onListChange, onEdit }: ApiEndpointsTableProps) {
   const [deleteTarget, setDeleteTarget] = useState<ApiEndpoint | null>(null);
   const [deleteErrorOpen, setDeleteErrorOpen] = useState(false);
   const [deleteErrorMessage, setDeleteErrorMessage] = useState("");
   const [sortField, setSortField] = useState<"created" | "modified">("created");
   const [createdSort, setCreatedSort] = useState<"asc" | "desc">("asc");
   const [modifiedSort, setModifiedSort] = useState<"asc" | "desc">("desc");
-  const [checkState, setCheckState] = useState<checkBoxObjectType>({});
   const [noticeOpen, setNoticeOpen] = useState(false);
   const [noticeMessage, setNoticeMessage] = useState("");
   const [responsesTick, setResponsesTick] = useState(0);
@@ -258,18 +223,6 @@ const ApiEndpointsTable = forwardRef<ApiEndpointsTableHandle, ApiEndpointsTableP
     }
     setSortField("modified");
   }, [sortField]);
-  const sortedIdsKey = useMemo(() => sortedEndpoints.map((e) => e.id).join(","), [sortedEndpoints]);
-
-  useEffect(() => {
-    setCheckState((prev) => {
-      const next: checkBoxObjectType = {};
-      for (const e of sortedEndpoints) {
-        next[e.id] = prev[e.id] ?? false;
-      }
-      return next;
-    });
-  }, [sortedIdsKey]);
-
   useEffect(() => {
     const onResponsesChanged = () => setResponsesTick((tick) => tick + 1);
     window.addEventListener(PROJECT_API_RESPONSES_CHANGED_EVENT, onResponsesChanged);
@@ -290,44 +243,6 @@ const ApiEndpointsTable = forwardRef<ApiEndpointsTableHandle, ApiEndpointsTableP
     setNoticeMessage(message);
     setNoticeOpen(true);
   }, []);
-
-  const onExportSelected = useCallback(() => {
-    void (async () => {
-      const selected = sortedEndpoints.filter((e) => checkState[e.id]);
-      if (selected.length === 0) {
-        showNotice("추출할 API를 테이블에서 선택해 주세요.");
-        return;
-      }
-      if (selected.length === 1) {
-        const bundle = buildApiEndpointsExportBundle(project, selected);
-        downloadJson(`${safeExportApiFileName(selected[0].name)}-export.json`, bundle);
-        return;
-      }
-      try {
-        const JSZip = (await import("jszip")).default;
-        const zip = new JSZip();
-        const used = new Set<string>();
-        for (const e of selected) {
-          const one = buildApiEndpointsExportBundle(project, [e]);
-          const base = safeExportApiFileName(e.name);
-          let fname = `${base}.json`;
-          let n = 1;
-          while (used.has(fname)) {
-            fname = `${base}-${n}.json`;
-            n += 1;
-          }
-          used.add(fname);
-          zip.file(fname, JSON.stringify(one, null, 2));
-        }
-        const blob = await zip.generateAsync({ type: "blob" });
-        downloadBlob(`${safeExportFileBase(project)}-apis-export.zip`, blob);
-      } catch {
-        showNotice("ZIP 파일을 만드는 중 오류가 발생했습니다.");
-      }
-    })();
-  }, [sortedEndpoints, checkState, project, showNotice]);
-
-  useImperativeHandle(ref, () => ({ exportSelected: onExportSelected }), [onExportSelected]);
 
   const header = useMemo(
     () =>
@@ -495,10 +410,6 @@ const ApiEndpointsTable = forwardRef<ApiEndpointsTableHandle, ApiEndpointsTableP
             className="w-full min-w-[980px]"
             header={header}
             data={sortedEndpoints}
-            hasCheckBox
-            getCheckBoxRowValue={(row) => row.id}
-            checkBoxStateList={checkState}
-            setCheckBoxStateList={setCheckState}
             headerRowClassName={apiHeaderRowClass}
             bodyRowClassName={apiBodyRowClass}
             stickyHeader
@@ -508,6 +419,4 @@ const ApiEndpointsTable = forwardRef<ApiEndpointsTableHandle, ApiEndpointsTableP
       </div>
     </>
   );
-});
-
-export default ApiEndpointsTable;
+}

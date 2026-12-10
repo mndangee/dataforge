@@ -103,7 +103,7 @@ export default function Navigation({ activeProjectSlug = null, currentApiName = 
   const [isNavOpen, setIsNavOpen] = useState(true);
   const [navProjects, setNavProjects] = useState<Project[]>([]);
   /** 페이지 이동 없이 LNB 프로젝트 목록만 즐겨찾기로 좁힘 */
-  const [favoritesOnlyInNav, setFavoritesOnlyInNav] = useState(false);
+  const [favoritesOnlyInNav, setFavoritesOnlyInNav] = useState(true);
   const [apisTick, setApisTick] = useState(0);
 
   const navSearchInput = useInput();
@@ -128,7 +128,20 @@ export default function Navigation({ activeProjectSlug = null, currentApiName = 
 
   const showProjectListInNav = !isApiJsonPage && !isApiDetailRoute;
   const hasFavoriteProjects = navProjects.some((p) => p.isFavorite);
-  const projectsForNav = showProjectListInNav && favoritesOnlyInNav ? (hasFavoriteProjects ? navProjects.filter((p) => p.isFavorite) : []) : navProjects;
+  const projectsForNav = useMemo(() => {
+    const ordered = [...navProjects].sort(
+      (a, b) => Number(b.isFavorite) - Number(a.isFavorite) || new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime(),
+    );
+    const favoriteFiltered = showProjectListInNav && favoritesOnlyInNav && hasFavoriteProjects
+      ? ordered.filter((project) => project.isFavorite)
+      : ordered;
+    if (!showProjectListInNav) return favoriteFiltered;
+    const query = navSearchInput.value.trim().toLowerCase();
+    if (!query) return favoriteFiltered;
+    return favoriteFiltered.filter((project) =>
+      [project.name, project.description, project.folderName].some((value) => value?.toLowerCase().includes(query)),
+    );
+  }, [favoritesOnlyInNav, hasFavoriteProjects, navProjects, navSearchInput.value, showProjectListInNav]);
 
   useEffect(() => {
     const load = () => setNavProjects(getStoredProjects());
@@ -169,7 +182,7 @@ export default function Navigation({ activeProjectSlug = null, currentApiName = 
             {showProjectListInNav ? (
               <button
                 type="button"
-                aria-label="즐겨찾기 프로젝트만 보기"
+                aria-label="즐겨찾기 더미 폴더만 보기"
                 aria-pressed={favoritesOnlyInNav}
                 onClick={() => setFavoritesOnlyInNav((v) => !v)}
                 className={`rounded-md p-2 transition-colors hover:bg-white/10 ${favoritesOnlyInNav ? "" : "text-label-assistant hover:text-label-common"}`}
@@ -196,7 +209,7 @@ export default function Navigation({ activeProjectSlug = null, currentApiName = 
             {showProjectListInNav ? (
               <button
                 type="button"
-                aria-label="즐겨찾기 프로젝트만 보기"
+                aria-label="즐겨찾기 더미 폴더만 보기"
                 aria-pressed={favoritesOnlyInNav}
                 onClick={() => setFavoritesOnlyInNav((v) => !v)}
                 className={`rounded-md p-1.5 transition-colors hover:bg-white/10 ${favoritesOnlyInNav ? "" : "text-label-assistant hover:text-label-common"}`}
@@ -288,7 +301,7 @@ export default function Navigation({ activeProjectSlug = null, currentApiName = 
           {!isApiDetailRoute && !isApiJsonPage && (
             <div className="shrink-0">
               <Btn category="primary" size="medium" startIcon={<PlusIcon />} onClick={() => requestOpenCreateProjectModal({ anchorMain: true })} width="100%">
-                빈 프로젝트 만들기
+                빈 더미 폴더 만들기
               </Btn>
             </div>
           )}

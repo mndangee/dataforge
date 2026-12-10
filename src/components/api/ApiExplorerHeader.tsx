@@ -18,8 +18,6 @@ export interface ApiExplorerHeaderProps {
   subtext?: string;
   /** 빈 응답 편집 화면 열기 */
   onNewResponseClick?: () => void;
-  /** JSON 파일 가져오기 */
-  onJsonAddClick?: () => void;
   onSettingsClick?: () => void;
 }
 
@@ -30,7 +28,6 @@ export default function ApiExplorerHeader({
   currentResponseValue = null,
   subtext,
   onNewResponseClick,
-  onJsonAddClick,
   onSettingsClick,
 }: ApiExplorerHeaderProps) {
   return (
@@ -44,7 +41,7 @@ export default function ApiExplorerHeader({
           <p className="typo-body-2-normal text-label-assistant mt-1 break-words">{subtext}</p>
         </div>
 
-        <div className="grid w-full shrink-0 grid-cols-1 gap-2 sm:grid-cols-3 lg:w-auto lg:gap-3">
+        <div className="grid w-full shrink-0 grid-cols-1 gap-2 sm:grid-cols-2 lg:w-auto lg:gap-3">
           <Btn
             category="primary"
             size="medium"
@@ -53,16 +50,6 @@ export default function ApiExplorerHeader({
             onClick={() => onNewResponseClick?.()}
           >
             새 응답 추가
-          </Btn>
-          <Btn
-            category="primary"
-            size="medium"
-            variant
-            width="100%"
-            className="lg:!w-[150px]"
-            onClick={() => onJsonAddClick?.()}
-          >
-            JSON 파일 가져오기
           </Btn>
           <Btn
             category="primary"

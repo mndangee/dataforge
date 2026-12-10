@@ -19,9 +19,9 @@ export default function NoProject(_props: INoHistoryProps) {
   return (
     <div className="bg-background-white rounded-5 mt-9 flex w-full max-w-[1600px] flex-col items-center border-1 border-gray-200 py-14 text-center">
       <FolderIcon />
-      <div className="typo-title-3 mt-7 mb-8 font-bold">프로젝트가 없습니다</div>
+      <div className="typo-title-3 mt-7 mb-8 font-bold">더미 폴더가 없습니다</div>
       <Btn category="primary" size="medium" startIcon={<PlusIcon />} onClick={requestOpenCreateProjectModal} width={240}>
-        빈 프로젝트 만들기
+        빈 더미 폴더 만들기
       </Btn>
     </div>
   );

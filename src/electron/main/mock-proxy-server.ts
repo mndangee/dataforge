@@ -42,6 +42,54 @@ let activePort: number | null = null;
 let lastError: string | undefined;
 let applyQueue: Promise<void> = Promise.resolve();
 
+type MockProjectSnapshot = {
+  root: string;
+  manifest: ProjectManifest | null;
+  apis: Awaited<ReturnType<typeof readApisIndex>>;
+  responses: { byApiName: Record<string, StoreRow[]> };
+};
+
+type MockRuntimeSnapshot = {
+  config: AppProxyConfig;
+  projects: MockProjectSnapshot[];
+};
+
+// 프로젝트 화면이 처음 뜰 때 몰리는 요청은 같은 스냅샷을 공유합니다.
+// 응답 편집 직후에도 빠르게 최신 값으로 바뀌도록 유효 시간은 짧게 유지합니다.
+const MOCK_RUNTIME_CACHE_MS = 500;
+let runtimeSnapshotCache: { expiresAt: number; value: MockRuntimeSnapshot } | null = null;
+let runtimeSnapshotLoading: Promise<MockRuntimeSnapshot> | null = null;
+
+function clearMockRuntimeSnapshot(): void {
+  runtimeSnapshotCache = null;
+}
+
+async function getMockRuntimeSnapshot(): Promise<MockRuntimeSnapshot> {
+  const now = Date.now();
+  if (runtimeSnapshotCache && runtimeSnapshotCache.expiresAt > now) return runtimeSnapshotCache.value;
+  if (runtimeSnapshotLoading) return runtimeSnapshotLoading;
+
+  runtimeSnapshotLoading = (async () => {
+    const [config, projectRoots] = await Promise.all([readAppProxyConfigDisk(), listDiskProjectRootPaths()]);
+    const projects = await Promise.all(
+      projectRoots.map(async (root): Promise<MockProjectSnapshot> => {
+        const [manifest, apis, responses] = await Promise.all([
+          readManifest(root),
+          readApisIndex(root),
+          readResponsesStoreFromDisk(root),
+        ]);
+        return { root, manifest, apis, responses };
+      }),
+    );
+    const value = { config, projects };
+    runtimeSnapshotCache = { expiresAt: Date.now() + MOCK_RUNTIME_CACHE_MS, value };
+    return value;
+  })().finally(() => {
+    runtimeSnapshotLoading = null;
+  });
+  return runtimeSnapshotLoading;
+}
+
 export function getMockProxyStatus(): {
   listening: boolean;
   port: number | null;
@@ -121,26 +169,26 @@ export async function getMockProxyDiagnostics(): Promise<{
   const upstreamProcessRunning = status.upstreamSpawn.running || status.fallbackSpawn.running;
 
   const requestConnection: ProxyDiagnosticStep = !enabled
-    ? { state: "inactive", title: "프로젝트 요청", detail: "아직 연결을 시작하지 않았습니다.", port: gateway?.clientPort }
+    ? { state: "inactive", title: "클라이언트 요청", detail: "아직 연결을 시작하지 않았습니다.", port: gateway?.clientPort }
     : status.interceptGateway.listening
-      ? { state: "healthy", title: "프로젝트 요청", detail: "프로젝트 요청을 DataForge가 받고 있습니다.", port: status.interceptGateway.port ?? gateway?.clientPort }
-      : { state: "error", title: "프로젝트 요청", detail: "현재 서버 포트에서 요청을 받을 수 없습니다.", port: gateway?.clientPort, solution: "해당 포트를 사용하는 프로그램을 확인한 뒤 다시 연결해 주세요." };
+      ? { state: "healthy", title: "클라이언트 요청", detail: "클라이언트 요청을 DataForge가 받고 있습니다.", port: status.interceptGateway.port ?? gateway?.clientPort }
+      : { state: "error", title: "클라이언트 요청", detail: "현재 서버 포트에서 요청을 받을 수 없습니다.", port: gateway?.clientPort, solution: "해당 포트를 사용하는 프로그램을 확인한 뒤 다시 연결해 주세요." };
   const dummyServer: ProxyDiagnosticStep = !enabled
     ? { state: "inactive", title: "더미 응답", detail: "연결을 시작하면 자동으로 준비됩니다.", port: config.proxyServer.port }
     : status.listening
       ? { state: "healthy", title: "더미 응답", detail: "저장된 응답을 사용할 준비가 됐습니다.", port: status.port ?? config.proxyServer.port }
       : { state: "error", title: "더미 응답", detail: "DataForge 내부 서버를 시작하지 못했습니다.", port: config.proxyServer.port, solution: "추가 설정에서 DataForge 내부 포트를 변경해 보세요." };
   const projectServer: ProxyDiagnosticStep = !enabled
-    ? { state: "inactive", title: "프로젝트 서버", detail: "연결을 시작하면 서버 상태를 확인합니다.", port: upstreamPort }
+    ? { state: "inactive", title: "실제 서버", detail: "연결을 시작하면 서버 상태를 확인합니다.", port: upstreamPort }
     : upstreamReachable
-      ? { state: "healthy", title: "프로젝트 서버", detail: "더미가 없는 요청을 실제 서버로 전달할 수 있습니다.", port: upstreamPort }
+      ? { state: "healthy", title: "실제 서버", detail: "더미가 없는 요청을 실제 서버로 전달할 수 있습니다.", port: upstreamPort }
     : upstreamManaged && upstreamError
-        ? { state: "error", title: "프로젝트 서버", detail: "프로젝트 서버를 실행하지 못했습니다.", port: upstreamPort, solution: upstreamError }
+        ? { state: "error", title: "실제 서버", detail: "실제 서버를 실행하지 못했습니다.", port: upstreamPort, solution: upstreamError }
         : upstreamManaged && upstreamProcessRunning
-          ? { state: "checking", title: "프로젝트 서버", detail: "서버가 응답할 때까지 확인하고 있습니다.", port: upstreamPort, solution: "계속 연결되지 않으면 서버 코드 폴더와 실행 방법을 확인해 주세요." }
+          ? { state: "checking", title: "실제 서버", detail: "서버가 응답할 때까지 확인하고 있습니다.", port: upstreamPort, solution: "계속 연결되지 않으면 서버 코드 폴더와 실행 방법을 확인해 주세요." }
           : upstreamManaged
-            ? { state: "error", title: "프로젝트 서버", detail: "서버 이동 포트에 연결할 수 없습니다.", port: upstreamPort, solution: "서버 코드 폴더와 감지된 실행 방법을 확인해 주세요." }
-            : { state: "inactive", title: "프로젝트 서버", detail: "실제 서버는 연결되지 않았습니다. 저장된 더미 응답만 사용할 수 있습니다.", port: upstreamPort, solution: `실제 서버 응답도 필요하면 프로젝트 서버를 ${upstreamPort} 포트로 실행해 주세요.` };
+            ? { state: "error", title: "실제 서버", detail: "서버 이동 포트에 연결할 수 없습니다.", port: upstreamPort, solution: "서버 코드 폴더와 감지된 실행 방법을 확인해 주세요." }
+            : { state: "inactive", title: "실제 서버", detail: "실제 서버는 연결되지 않았습니다. 저장된 더미 응답만 사용할 수 있습니다.", port: upstreamPort, solution: `실제 서버 응답도 필요하면 실제 서버를 ${upstreamPort} 포트로 실행해 주세요.` };
   const autoRestore: ProxyDiagnosticStep = hasActiveProxyTakeover()
     ? { state: "healthy", title: "원래 서버 복구", detail: "연결을 끊거나 앱을 종료하면 원래 포트로 복구합니다.", port: gateway?.clientPort }
     : { state: "inactive", title: "원래 서버 복구", detail: "DataForge가 종료한 기존 서버가 없습니다.", port: gateway?.clientPort };
@@ -155,10 +203,10 @@ export async function getMockProxyDiagnostics(): Promise<{
         : "inactive";
   const summary = overall === "healthy"
     ? upstreamReachable
-      ? "저장된 응답이 있으면 더미를 사용하고, 없으면 프로젝트 서버로 전달합니다."
+      ? "저장된 응답이 있으면 더미를 사용하고, 없으면 실제 서버로 전달합니다."
       : "저장된 더미 응답만 사용할 수 있습니다. 저장되지 않은 요청은 실제 서버로 전달할 수 없습니다."
     : overall === "checking"
-      ? "프로젝트 서버 연결을 확인하고 있습니다."
+      ? "실제 서버 연결을 확인하고 있습니다."
       : overall === "error"
         ? "연결에 확인이 필요한 항목이 있습니다."
         : "더미 응답이 아직 연결되지 않았습니다.";
@@ -166,6 +214,7 @@ export async function getMockProxyDiagnostics(): Promise<{
 }
 
 export async function stopMockProxyServer(): Promise<void> {
+  clearMockRuntimeSnapshot();
   stopFallbackSpawn();
   const s = activeServer;
   activeServer = null;
@@ -264,7 +313,7 @@ function pickMockLatencyMs(map: Record<string, number>, key: string): number | n
 }
 
 /** API 상세에 저장한 지연(ms) — 요청 lookup 키·tran·API 이름·별칭 모두 시도 */
-async function resolveMockLatencyMs(cfg: AppProxyConfig, lookupKey: string, projectRoots: string[]): Promise<number> {
+async function resolveMockLatencyMs(cfg: AppProxyConfig, lookupKey: string, projects: MockProjectSnapshot[]): Promise<number> {
   const map = cfg.mockApiLatencyMs ?? {};
   const direct = pickMockLatencyMs(map, lookupKey);
   if (direct != null && direct > 0) return direct;
@@ -275,9 +324,8 @@ async function resolveMockLatencyMs(cfg: AppProxyConfig, lookupKey: string, proj
 
   for (const pv of pathVariants) {
     const norm = normalizeMockLookupKey(pv);
-    for (const root of projectRoots) {
-      const items = await readApisIndex(root);
-      for (const row of items) {
+    for (const project of projects) {
+      for (const row of project.apis) {
         const t = row.tran.trim();
         const n = row.name.trim();
         if (!n && !t) continue;
@@ -455,12 +503,20 @@ function findStoreRows(store: { byApiName: Record<string, StoreRow[]> }, apiName
   return matchedKey ? store.byApiName[matchedKey] : undefined;
 }
 
-function selectServingProjectRoots(projectRoots: string[], servingFolderName: string | null | undefined): string[] {
-  const selected = servingFolderName?.trim();
-  if (!selected) return projectRoots;
-  const normalized = normalizeMockLookupKey(selected);
-  const matched = projectRoots.filter((root) => normalizeMockLookupKey(basename(root)) === normalized);
-  return matched.length > 0 ? matched : projectRoots;
+function selectedFolderForLookup(
+  selections: Record<string, string> | undefined,
+  lookupKey: string,
+  aliases?: Record<string, string>,
+): string | null {
+  if (!selections) return null;
+  for (const key of expandMockPathKeys(lookupKey, aliases)) {
+    const direct = selections[key]?.trim();
+    if (direct) return direct;
+    const normalized = normalizeMockLookupKey(key);
+    const matched = Object.entries(selections).find(([candidate]) => normalizeMockLookupKey(candidate) === normalized)?.[1]?.trim();
+    if (matched) return matched;
+  }
+  return null;
 }
 
 function pickConfiguration(
@@ -520,7 +576,7 @@ function pickConfiguration(
 
 /** tran·별칭으로 들어온 요청에 대해 API 이름에 저장된 활성 응답을 찾음 */
 async function resolveActiveMockResponseRef(
-  projectRoots: string[],
+  projects: MockProjectSnapshot[],
   pathKey: string,
   tranAliases: Record<string, string> | undefined,
   activeByApiName?: Record<string, MockActiveApiResponseRef>,
@@ -537,9 +593,8 @@ async function resolveActiveMockResponseRef(
 
   for (const pv of pathVariants) {
     const norm = normalizeMockLookupKey(pv);
-    for (const root of projectRoots) {
-      const items = await readApisIndex(root);
-      for (const row of items) {
+    for (const project of projects) {
+      for (const row of project.apis) {
         const t = row.tran.trim();
         const n = row.name.trim();
         if (!n && !t) continue;
@@ -593,7 +648,7 @@ function expandMockPathKeys(pathKey: string, tranAliases?: Record<string, string
  * metadata 동기화 후 스토어 키가 영문키만 있어도, 트랜 ID로 호출되면 index에서 매핑한다.
  */
 async function findRawConfigurationFromProjects(
-  projectRoots: string[],
+  projects: MockProjectSnapshot[],
   pathKey: string,
   tranAliases?: Record<string, string>,
   activeByApiName?: Record<string, MockActiveApiResponseRef>,
@@ -603,13 +658,12 @@ async function findRawConfigurationFromProjects(
   if (pathVariants.size === 0) return null;
 
   const keysToTry = new Set<string>(pathVariants);
-  const resolvedActive = await resolveActiveMockResponseRef(projectRoots, pathKey, tranAliases, activeByApiName);
+  const resolvedActive = await resolveActiveMockResponseRef(projects, pathKey, tranAliases, activeByApiName);
 
   for (const pv of pathVariants) {
     const norm = normalizeMockLookupKey(pv);
-    for (const root of projectRoots) {
-      const items = await readApisIndex(root);
-      for (const row of items) {
+    for (const project of projects) {
+      for (const row of project.apis) {
         const t = row.tran.trim();
         const n = row.name.trim();
         if (!n && !t) continue;
@@ -629,9 +683,8 @@ async function findRawConfigurationFromProjects(
   if (resolvedActive) {
     for (const k of keysToTry) {
       if (!k) continue;
-      for (const projectRoot of projectRoots) {
-        const store = await readResponsesStoreFromDisk(projectRoot);
-        const rows = findStoreRows(store, k);
+      for (const project of projects) {
+        const rows = findStoreRows(project.responses, k);
         const picked = pickConfiguration(rows, resolvedActive, searchParams, true);
         if (picked != null) return { ...picked, apiName: k };
       }
@@ -640,9 +693,8 @@ async function findRawConfigurationFromProjects(
 
   for (const k of keysToTry) {
     if (!k) continue;
-    for (const projectRoot of projectRoots) {
-      const store = await readResponsesStoreFromDisk(projectRoot);
-      const rows = findStoreRows(store, k);
+    for (const project of projects) {
+      const rows = findStoreRows(project.responses, k);
       const picked = pickConfiguration(rows, undefined, searchParams);
       if (picked != null) return { ...picked, apiName: k };
     }
@@ -685,20 +737,15 @@ async function readProjectFallbackDummyRaw(responseDirectory: string | null | un
   }
 }
 
-async function loadManifestsForRoots(projectRoots: string[]): Promise<ProjectManifest[]> {
-  const out: ProjectManifest[] = [];
-  for (const pr of projectRoots) {
-    const m = await readManifest(pr);
-    if (m) out.push(m);
-  }
-  return out;
-}
-
 async function handleMockRequest(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
-  const allProjectRoots = await listDiskProjectRootPaths();
-  const diskCfg = await readAppProxyConfigDisk();
-  const projectRoots = selectServingProjectRoots(allProjectRoots, diskCfg.proxyServer.servingFolderName);
-  const manifests = await loadManifestsForRoots(projectRoots);
+  const snapshot = await getMockRuntimeSnapshot();
+  const diskCfg = snapshot.config;
+  const allProjects = snapshot.projects;
+  const servingFolderName = diskCfg.proxyServer.servingFolderName?.trim() ?? "";
+  const primaryProjects = servingFolderName
+    ? allProjects.filter((project) => normalizeMockLookupKey(basename(project.root)) === normalizeMockLookupKey(servingFolderName))
+    : [];
+  const manifests = allProjects.flatMap((project) => (project.manifest ? [project.manifest] : []));
   const cors = buildMergedCorsHeaders(manifests, req);
 
   const urlRaw = req.url ?? "/";
@@ -748,13 +795,45 @@ async function handleMockRequest(req: http.IncomingMessage, res: http.ServerResp
 
   const tranAliases = diskCfg.mockTranAliases;
 
-  const pickedConfig = await findRawConfigurationFromProjects(
-    projectRoots,
-    lookupKey,
-    tranAliases,
-    diskCfg.mockActiveApiResponses,
-    searchParams,
-  );
+  let pickedConfig = primaryProjects.length > 0
+    ? await findRawConfigurationFromProjects(primaryProjects, lookupKey, tranAliases, diskCfg.mockActiveApiResponses, searchParams)
+    : null;
+
+  const savedFolder = selectedFolderForLookup(diskCfg.mockTranFolderSelections, lookupKey, tranAliases);
+  if (!pickedConfig && savedFolder) {
+    const savedProjects = allProjects.filter(
+      (project) => normalizeMockLookupKey(basename(project.root)) === normalizeMockLookupKey(savedFolder),
+    );
+    if (savedProjects.length > 0) {
+      pickedConfig = await findRawConfigurationFromProjects(savedProjects, lookupKey, tranAliases, diskCfg.mockActiveApiResponses, searchParams);
+    }
+  }
+
+  if (!pickedConfig) {
+    const candidates: Array<{ project: MockProjectSnapshot; config: PickedConfiguration }> = [];
+    for (const project of allProjects) {
+      if (primaryProjects.includes(project)) continue;
+      const config = await findRawConfigurationFromProjects([project], lookupKey, tranAliases, diskCfg.mockActiveApiResponses, searchParams);
+      if (config) candidates.push({ project, config });
+    }
+    if (candidates.length === 1) {
+      pickedConfig = candidates[0].config;
+    } else if (candidates.length > 1) {
+      const folders = candidates.map(({ project }) => ({
+        folderName: basename(project.root),
+        name: project.manifest?.name || basename(project.root),
+      }));
+      res.writeHead(404, {
+        "Content-Type": "text/plain; charset=utf-8",
+        "X-DataForge-Selection-Required": "1",
+        "X-DataForge-Candidate-Folders": encodeURIComponent(JSON.stringify(folders)),
+        "X-DataForge-Api-Name": encodeURIComponent(candidates[0].config.apiName || lookupKey),
+        ...cors,
+      });
+      res.end("multiple dummy folders contain this transaction");
+      return;
+    }
+  }
   let rawConfig: string | null = pickedConfig?.configuration ?? null;
 
   if (rawConfig == null) {
@@ -785,7 +864,7 @@ async function handleMockRequest(req: http.IncomingMessage, res: http.ServerResp
     return;
   }
 
-  await sleepMs(await resolveMockLatencyMs(diskCfg, lookupKey, projectRoots));
+  await sleepMs(await resolveMockLatencyMs(diskCfg, lookupKey, allProjects));
 
   const selectionHeaders = pickedConfig
     ? {
@@ -811,6 +890,7 @@ async function handleMockRequest(req: http.IncomingMessage, res: http.ServerResp
 }
 
 async function applyMockProxyFromConfigNow(): Promise<void> {
+  clearMockRuntimeSnapshot();
   lastError = undefined;
   await stopMockProxyServer();
   const config = await readAppProxyConfigDisk();

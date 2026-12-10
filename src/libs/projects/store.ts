@@ -144,6 +144,7 @@ function defaultAppProxyConfig(): AppProxyConfig {
     mockTranAliases: {},
     mockApiLatencyMs: {},
     mockActiveApiResponses: {},
+    mockTranFolderSelections: {},
   };
 }
 
@@ -172,6 +173,17 @@ function coerceBrowserMockApiLatencyMs(raw: unknown): Record<string, number> {
     const ks = String(k).trim();
     if (!ks || typeof v !== "number" || !Number.isFinite(v)) continue;
     out[ks] = Math.max(0, Math.min(MAX_BROWSER_MOCK_API_LATENCY_MS, Math.floor(v)));
+  }
+  return out;
+}
+
+function coerceBrowserMockTranFolderSelections(raw: unknown): Record<string, string> {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const out: Record<string, string> = {};
+  for (const [tran, folder] of Object.entries(raw as Record<string, unknown>)) {
+    const key = tran.trim();
+    const value = typeof folder === "string" ? folder.trim() : "";
+    if (key && value) out[key] = value;
   }
   return out;
 }
@@ -276,6 +288,7 @@ function readBrowserAppProxyConfig(): AppProxyConfig {
     const mockProfile = coerceBrowserMockProfile(o.mockProfile);
     const mockApiLatencyMs = coerceBrowserMockApiLatencyMs(o.mockApiLatencyMs);
     const mockActiveApiResponses = coerceBrowserMockActiveApiResponses(o.mockActiveApiResponses);
+    const mockTranFolderSelections = coerceBrowserMockTranFolderSelections(o.mockTranFolderSelections);
 
     return {
       version: APP_PROXY_CONFIG_FILE_VERSION,
@@ -298,6 +311,7 @@ function readBrowserAppProxyConfig(): AppProxyConfig {
       mockTranAliases,
       mockApiLatencyMs,
       mockActiveApiResponses,
+      mockTranFolderSelections,
     };
   } catch {
     return defaultAppProxyConfig();
@@ -378,12 +392,11 @@ interface ProjectsDiskApi {
   list: () => Promise<unknown>;
   create: (input: { name: string; description: string; isFavorite: boolean }) => Promise<unknown>;
   updateFavorite: (input: { folderName: string; isFavorite: boolean }) => Promise<unknown>;
-  export: (folderName: string) => Promise<unknown>;
-  exportZip: (folderName: string) => Promise<unknown>;
   import: () => Promise<unknown>;
-  analyzeImport: (sourceKind: "file" | "folder") => Promise<unknown>;
+  analyzeImport: () => Promise<unknown>;
   executeImport: (sessionId: string) => Promise<unknown>;
   cancelImport: (sessionId: string) => Promise<unknown>;
+  onImportProgress?: (listener: (progress: ProjectImportProgress) => void) => () => void;
   migrateFromLegacy: (legacy: unknown[]) => Promise<unknown>;
   getRootPath: () => Promise<unknown>;
   deleteFolder: (folderName: string) => Promise<unknown>;
@@ -409,13 +422,6 @@ interface ProjectsDiskApi {
     },
   ) => Promise<unknown>;
   deleteApiResponse: (folderName: string, apiName: string, responseValue: string) => Promise<unknown>;
-  importApisJsonPick: (
-    folderName: string,
-    options?: { sessionId?: string; conflictPolicy?: "overwrite" | "add" | "skip" },
-  ) => Promise<
-    | { ok: true; imported: number; updated: number; skipped: number; touchedApiNames: string[]; errors: string[]; fileResults: ProjectImportFileResult[] }
-    | { ok: false; error: string; errors?: string[]; sessionId?: string; conflictFiles?: string[] }
-  >;
   getAppProxyConfig: () => Promise<unknown>;
   pickServerDirectory: () => Promise<unknown>;
   detectServerCommand: (workdir: string) => Promise<unknown>;
@@ -450,6 +456,7 @@ interface ProjectsDiskApi {
     mockProfile?: MockProfileType;
     mockApiLatencyMs?: Record<string, number> | null;
     mockActiveApiResponses?: Record<string, MockActiveApiResponseRef> | null;
+    mockTranFolderSelections?: Record<string, string> | null;
   }) => Promise<{ ok: true; config: AppProxyConfig } | { ok: false; error: string }>;
   resetProxySettings: () => Promise<unknown>;
   resetAllUserData: () => Promise<unknown>;
@@ -467,8 +474,6 @@ function isFullProjectsDiskApi(x: unknown): x is ProjectsDiskApi {
     typeof p.list === "function" &&
     typeof p.create === "function" &&
     typeof p.updateFavorite === "function" &&
-    typeof p.export === "function" &&
-    typeof p.exportZip === "function" &&
     typeof p.import === "function" &&
     typeof p.analyzeImport === "function" &&
     typeof p.executeImport === "function" &&
@@ -485,7 +490,6 @@ function isFullProjectsDiskApi(x: unknown): x is ProjectsDiskApi {
     typeof p.getResponsesStore === "function" &&
     typeof p.upsertApiResponse === "function" &&
     typeof p.deleteApiResponse === "function" &&
-    typeof p.importApisJsonPick === "function" &&
     typeof p.getAppProxyConfig === "function" &&
     typeof p.setAppProxyConfig === "function" &&
     typeof p.resetProxySettings === "function" &&
@@ -506,8 +510,6 @@ function getProjectsApi(): ProjectsDiskApi | null {
     list: () => ipc.invoke("project-fs:list"),
     create: (payload) => ipc.invoke("project-fs:create", payload),
     updateFavorite: (payload) => ipc.invoke("project-fs:updateFavorite", payload),
-    export: (folderName) => ipc.invoke("project-fs:export", folderName),
-    exportZip: (folderName) => ipc.invoke("project-fs:exportZip", folderName),
     import: () => ipc.invoke("project-fs:import"),
     analyzeImport: () => ipc.invoke("project-fs:analyzeImport"),
     executeImport: (sessionId) => ipc.invoke("project-fs:executeImport", sessionId),
@@ -526,7 +528,6 @@ function getProjectsApi(): ProjectsDiskApi | null {
     getResponsesStore: (folderName) => ipc.invoke("project-fs:getResponsesStore", folderName),
     upsertApiResponse: (folderName, apiName, payload) => ipc.invoke("project-fs:upsertApiResponse", folderName, apiName, payload),
     deleteApiResponse: (folderName, apiName, responseValue) => ipc.invoke("project-fs:deleteApiResponse", folderName, apiName, responseValue),
-    importApisJsonPick: (folderName, options) => ipc.invoke("project-fs:importApisJsonPick", folderName, options),
     getAppProxyConfig: () => ipc.invoke("project-fs:getAppProxyConfig"),
     pickServerDirectory: () => ipc.invoke("project-fs:pickServerDirectory"),
     detectServerCommand: (workdir) => ipc.invoke("project-fs:detectServerCommand", workdir),
@@ -1055,9 +1056,9 @@ export function formatSaveApiResponseUserError(code: string): string {
     return `「${responseLabel}」 응답이 같은 쿼리 조건을 사용하고 있습니다. 기존 응답의 조건을 수정하거나 다른 조건을 입력해 주세요.`;
   }
   const ko: Record<string, string> = {
-    "not-found": "프로젝트를 찾을 수 없습니다.",
-    "no-folder": "프로젝트 폴더 정보가 없어 저장할 수 없습니다.",
-    "invalid-folder": "프로젝트를 찾을 수 없습니다.",
+    "not-found": "더미 폴더를 찾을 수 없습니다.",
+    "no-folder": "더미 폴더 정보가 없어 저장할 수 없습니다.",
+    "invalid-folder": "더미 폴더를 찾을 수 없습니다.",
     "empty-api-name": "API 이름이 없습니다.",
     "save-failed": "응답을 저장하지 못했습니다.",
     "ipc-not-registered": "저장 기능이 연결되지 않았습니다. 앱을 다시 실행해 주세요.",
@@ -1311,9 +1312,9 @@ async function refreshAllProjectApisFromDisk(): Promise<void> {
 export function formatAddApiUserError(code: string): string {
   const ko: Record<string, string> = {
     "electron-only": "이 환경에서는 API를 저장할 수 없습니다.",
-    "no-folder": "프로젝트 폴더 정보가 없어 API를 저장할 수 없습니다.",
-    "invalid-folder": "프로젝트를 찾을 수 없습니다.",
-    "not-found": "프로젝트를 찾을 수 없습니다.",
+    "no-folder": "더미 폴더 정보가 없어 API를 저장할 수 없습니다.",
+    "invalid-folder": "더미 폴더를 찾을 수 없습니다.",
+    "not-found": "더미 폴더를 찾을 수 없습니다.",
     "invalid-method": "HTTP 메서드를 확인해 주세요.",
     "empty-name": "API 이름을 입력해 주세요.",
     "empty-path": "트랜 이름을 입력해 주세요.",
@@ -1329,9 +1330,9 @@ export function formatAddApiUserError(code: string): string {
     "no-valid-json": "추가할 수 있는 JSON이 없습니다. 파일명(확장자 제외)이 API 이름이 됩니다.",
     cancelled: "취소되었습니다.",
     "import-failed": "JSON 가져오기에 실패했습니다.",
-    "import-write-failed": "가져온 데이터를 저장하지 못했습니다. 기존 프로젝트 데이터는 변경 전 상태로 복구했습니다.",
+    "import-write-failed": "가져온 데이터를 저장하지 못했습니다. 기존 더미 폴더는 변경 전 상태로 복구했습니다.",
     "import-session-expired": "가져오기 확인 시간이 만료되었습니다. 파일을 다시 선택해 주세요.",
-    "import-in-progress": "이 프로젝트에서 이미 API를 가져오고 있습니다. 잠시 후 다시 시도해 주세요.",
+    "import-in-progress": "이 더미 폴더에서 이미 API를 가져오고 있습니다. 잠시 후 다시 시도해 주세요.",
   };
   return ko[code] ?? `API를 저장할 수 없습니다. (${code})`;
 }
@@ -1714,6 +1715,8 @@ export type ProxyRequestRecord = {
   responseValue?: string;
   editorType?: "default" | "test" | "error";
   error?: string;
+  selectionRequired?: boolean;
+  candidateFolders?: Array<{ folderName: string; name: string }>;
 };
 
 /** Electron 전용 — 브라우저 단독 실행 시 null */
@@ -1903,6 +1906,7 @@ export async function setAppProxyConfig(
     mockProfile?: MockProfileType;
     mockApiLatencyMs?: Record<string, number> | null;
     mockActiveApiResponses?: Record<string, MockActiveApiResponseRef> | null;
+    mockTranFolderSelections?: Record<string, string> | null;
   },
 ): Promise<{ ok: true; config: AppProxyConfig } | { ok: false; error: string }> {
   const disk = getProjectsApi();
@@ -2037,6 +2041,13 @@ export async function setAppProxyConfig(
       partial.mockActiveApiResponses == null ? {} : coerceBrowserMockActiveApiResponses(partial.mockActiveApiResponses);
   }
 
+  let mockTranFolderSelections = coerceBrowserMockTranFolderSelections(cur.mockTranFolderSelections);
+  if (partial.mockTranFolderSelections !== undefined) {
+    mockTranFolderSelections = partial.mockTranFolderSelections == null
+      ? {}
+      : coerceBrowserMockTranFolderSelections(partial.mockTranFolderSelections);
+  }
+
   const next: AppProxyConfig = {
     version: APP_PROXY_CONFIG_FILE_VERSION,
     proxyServer: {
@@ -2061,6 +2072,7 @@ export async function setAppProxyConfig(
     mockTranAliases,
     mockApiLatencyMs,
     mockActiveApiResponses,
+    mockTranFolderSelections,
   };
   writeBrowserAppProxyConfig(next);
   return { ok: true, config: next };
@@ -2183,9 +2195,9 @@ export type AddProjectResult = { ok: true; project: Project } | { ok: false; err
 /** 삭제 실패 시 UI 메시지 */
 export function formatDeleteProjectUserError(codeOrMessage: string): string {
   const ko: Record<string, string> = {
-    "not-found": "프로젝트를 찾을 수 없습니다.",
+    "not-found": "더미 폴더를 찾을 수 없습니다.",
     "no-folder": "디스크에 연결된 폴더 정보가 없어 삭제할 수 없습니다.",
-    "invalid-folder": "삭제할 수 없는 프로젝트입니다.",
+    "invalid-folder": "삭제할 수 없는 더미 폴더입니다.",
     "io-error": "파일 삭제 중 오류가 발생했습니다.",
     "delete-failed": "삭제에 실패했습니다.",
   };
@@ -2193,18 +2205,18 @@ export function formatDeleteProjectUserError(codeOrMessage: string): string {
   return `삭제에 실패했습니다. (${codeOrMessage})`;
 }
 
-export const DUPLICATE_PROJECT_NAME_MESSAGE = "이미 같은 이름의 프로젝트가 있습니다. 다른 이름을 사용해 주세요.";
+export const DUPLICATE_PROJECT_NAME_MESSAGE = "이미 같은 이름의 더미 폴더가 있습니다. 다른 이름을 사용해 주세요.";
 
 export function formatAddProjectUserError(codeOrMessage: string): string {
   const ko: Record<string, string> = {
-    "empty-name": "프로젝트 이름을 입력해 주세요.",
+    "empty-name": "더미 폴더 이름을 입력해 주세요.",
     "duplicate-name": DUPLICATE_PROJECT_NAME_MESSAGE,
     "invalid-response": "저장 응답이 올바르지 않습니다.",
-    "missing-project": "저장 응답에 프로젝트 정보가 없습니다.",
-    "create-failed": "프로젝트를 만들 수 없습니다.",
+    "missing-project": "저장 응답에 더미 폴더 정보가 없습니다.",
+    "create-failed": "더미 폴더를 만들 수 없습니다.",
   };
   if (ko[codeOrMessage]) return ko[codeOrMessage];
-  return `프로젝트를 저장할 수 없습니다. (${codeOrMessage})`;
+  return `더미 폴더를 저장할 수 없습니다. (${codeOrMessage})`;
 }
 
 export async function addProject(input: { name: string; description: string; isFavorite: boolean }): Promise<AddProjectResult> {
@@ -2340,6 +2352,16 @@ export type ProjectImportFileResult = {
   reason?: string;
 };
 
+export type ProjectImportProgress = {
+  percent: number;
+  label: string;
+};
+
+export function subscribeSharedProjectImportProgress(listener: (progress: ProjectImportProgress) => void): () => void {
+  const disk = getProjectsApi();
+  return disk?.onImportProgress?.(listener) ?? (() => undefined);
+}
+
 export type ProjectImportAnalysis = {
   sessionId: string;
   detectedFormat: "dataforge-project" | "server-dump" | "grouped-json" | "plain-json";
@@ -2359,13 +2381,13 @@ export type ProjectImportAnalysis = {
   fileResults?: ProjectImportFileResult[];
 };
 
-export async function analyzeSharedProjectImport(sourceKind: "file" | "folder"): Promise<
+export async function analyzeSharedProjectImport(): Promise<
   { ok: true; analysis: ProjectImportAnalysis } | { ok: false; error: string; validationIssues?: string[] }
 > {
   const disk = getProjectsApi();
   if (!disk) return { ok: false, error: "electron-only" };
   try {
-    const raw = (await disk.analyzeImport(sourceKind)) as { ok?: boolean; analysis?: ProjectImportAnalysis; error?: string; validationIssues?: string[] };
+    const raw = (await disk.analyzeImport()) as { ok?: boolean; analysis?: ProjectImportAnalysis; error?: string; validationIssues?: string[] };
     if (!raw.ok || !raw.analysis) return { ok: false, error: raw.error ?? "import-analysis-failed", validationIssues: raw.validationIssues };
     return { ok: true, analysis: raw.analysis };
   } catch {
@@ -2416,71 +2438,6 @@ export async function importSharedProject(): Promise<{ ok: boolean; error?: stri
   return { ok: true, summary: res.summary };
 }
 
-/** Electron: JSON 파일 선택 → 파일명(확장자 제외)=API 이름, 본문=저장 응답 (여러 개 선택 가능) */
-export async function importProjectApisFromJsonPick(
-  projectId: string,
-  options?: { sessionId?: string; conflictPolicy?: "overwrite" | "add" | "skip" },
-): Promise<
-  | { ok: true; imported: number; updated: number; skipped: number; touchedApiNames: string[]; errors: string[]; fileResults: ProjectImportFileResult[] }
-  | { ok: false; error: string; errors?: string[]; sessionId?: string; conflictFiles?: string[] }
-> {
-  const p = getStoredProjects().find((x) => x.id === projectId);
-  if (!p) return { ok: false, error: "not-found" };
-  const folder = p.folderName?.trim();
-  if (!folder) return { ok: false, error: "no-folder" };
-  const disk = getProjectsApi();
-  if (!disk || typeof disk.importApisJsonPick !== "function") {
-    return { ok: false, error: "electron-only" };
-  }
-  let raw: Awaited<ReturnType<typeof disk.importApisJsonPick>>;
-  try {
-    raw = await disk.importApisJsonPick(folder, options);
-  } catch {
-    return { ok: false, error: "import-failed" };
-  }
-  if (!raw || typeof raw !== "object") {
-    return { ok: false, error: "import-failed" };
-  }
-  if (!("ok" in raw) || !raw.ok) {
-    const fail = raw as { error?: string; errors?: string[]; sessionId?: string; conflictFiles?: string[] };
-    return { ok: false, error: fail.error ?? "import-failed", errors: fail.errors, sessionId: fail.sessionId, conflictFiles: fail.conflictFiles };
-  }
-  const ok = raw as { imported: number; updated: number; skipped: number; touchedApiNames: string[]; errors: string[]; fileResults: ProjectImportFileResult[] };
-  try {
-    projectsCache = ((await disk.list()) as unknown[]).map((m) => manifestToProject(m as ManifestLike));
-  } catch {
-    /* keep */
-  }
-  await refreshProjectApisFromDisk(projectId);
-  await refreshSavedResponsesFromDisk(projectId);
-  notifyProjectsChanged();
-  return {
-    ok: true,
-    imported: ok.imported,
-    updated: ok.updated ?? 0,
-    skipped: ok.skipped ?? 0,
-    touchedApiNames: ok.touchedApiNames ?? [],
-    errors: ok.errors ?? [],
-    fileResults: ok.fileResults ?? [],
-  };
-}
-
-export async function exportProjectToFolder(folderName: string): Promise<{ ok: boolean; error?: string; path?: string }> {
-  const disk = getProjectsApi();
-  if (!disk) return { ok: false, error: "electron-only" };
-  const res = (await disk.export(folderName)) as { ok: boolean; error?: string; path?: string };
-  if (!res.ok) return { ok: false, error: res.error };
-  return { ok: true, path: res.path };
-}
-
-export async function exportProjectToZip(folderName: string): Promise<{ ok: boolean; error?: string; path?: string }> {
-  const disk = getProjectsApi();
-  if (!disk) return { ok: false, error: "electron-only" };
-  const res = (await disk.exportZip(folderName)) as { ok: boolean; error?: string; path?: string };
-  if (!res.ok) return { ok: false, error: res.error };
-  return { ok: true, path: res.path };
-}
-
 export async function getProjectsRootPath(): Promise<string | null> {
   const disk = getProjectsApi();
   if (!disk) return null;
@@ -2490,7 +2447,7 @@ export async function getProjectsRootPath(): Promise<string | null> {
 /** 홈에서 즐겨찾기 탭 — `/?tab=favorites` 또는 `file:` 해시 `#home?tab=favorites` (`getAppSearchParams`와 동일 규칙) */
 export function readHomeProjectTabFromUrl(): "all" | "favorites" {
   if (typeof window === "undefined") return "all";
-  return getAppSearchParams().get("tab") === "favorites" ? "favorites" : "all";
+  return getAppSearchParams().get("tab") === "all" ? "all" : "favorites";
 }
 
 /** 카드·LNB 등에서 쓰는 `/project/:slug` 세그먼트 (한글 이름은 folderName·id로 안정화) */

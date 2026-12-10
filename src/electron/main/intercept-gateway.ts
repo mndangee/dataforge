@@ -32,6 +32,8 @@ export type ProxyRequestRecord = {
   responseValue?: string;
   editorType?: "default" | "test" | "error";
   error?: string;
+  selectionRequired?: boolean;
+  candidateFolders?: Array<{ folderName: string; name: string }>;
 };
 
 const recentRequests: ProxyRequestRecord[] = [];
@@ -281,6 +283,7 @@ function forwardToUpstream(
   upstreamPort: number,
   startedAt: number,
   tranId?: string,
+  selection?: { apiName?: string; candidateFolders: Array<{ folderName: string; name: string }> },
 ): void {
   const headers = { ...clientReq.headers } as Record<string, string | string[] | undefined>;
   headers.host = `127.0.0.1:${upstreamPort}`;
@@ -297,13 +300,24 @@ function forwardToUpstream(
       headers,
     },
     (pres) => {
-      recordRequest(clientReq, startedAt, { result: "upstream", statusCode: pres.statusCode ?? 502, ...(tranId ? { tranId } : {}) });
+      recordRequest(clientReq, startedAt, {
+        result: "upstream",
+        statusCode: pres.statusCode ?? 502,
+        ...(tranId ? { tranId } : {}),
+        ...(selection ? { selectionRequired: true, candidateFolders: selection.candidateFolders, ...(selection.apiName ? { apiName: selection.apiName } : {}) } : {}),
+      });
       clientRes.writeHead(pres.statusCode ?? 502, pres.headers);
       pres.pipe(clientRes);
     },
   );
   p.on("error", (err) => {
-    recordRequest(clientReq, startedAt, { result: "error", statusCode: 502, error: err?.message ?? "프로젝트 서버에 연결할 수 없습니다.", ...(tranId ? { tranId } : {}) });
+    recordRequest(clientReq, startedAt, {
+      result: "error",
+      statusCode: 502,
+      error: err?.message ?? "실제 서버에 연결할 수 없습니다.",
+      ...(tranId ? { tranId } : {}),
+      ...(selection ? { selectionRequired: true, candidateFolders: selection.candidateFolders, ...(selection.apiName ? { apiName: selection.apiName } : {}) } : {}),
+    });
     clientRes.writeHead(502, { "Content-Type": "text/plain; charset=utf-8" });
     clientRes.end(err?.message ?? "upstream unreachable");
   });
@@ -329,10 +343,35 @@ async function handleInterceptClient(
           clientReq.on("error", reject);
         });
   const tranId = extractTranId(clientReq, body);
+  let selection: { apiName?: string; candidateFolders: Array<{ folderName: string; name: string }> } | undefined;
 
   const shouldAskMock = clientReq.method === "OPTIONS" || shouldTryMock(clientReq.method ?? "GET");
   if (mockEnabled && shouldAskMock) {
     const mock = await fetchMockResponse(clientReq, body, mockPort);
+    if (mock?.statusCode === 404 && mock.headers["x-dataforge-selection-required"] === "1") {
+      const encodedFolders = mock.headers["x-dataforge-candidate-folders"];
+      const encodedApiName = mock.headers["x-dataforge-api-name"];
+      try {
+        const rawFolders = Array.isArray(encodedFolders) ? encodedFolders[0] : encodedFolders;
+        const parsed = JSON.parse(decodeURIComponent(rawFolders || "[]")) as unknown;
+        const candidateFolders = Array.isArray(parsed)
+          ? parsed.flatMap((item) => {
+              if (!item || typeof item !== "object") return [];
+              const row = item as { folderName?: unknown; name?: unknown };
+              const folderName = typeof row.folderName === "string" ? row.folderName.trim() : "";
+              const name = typeof row.name === "string" ? row.name.trim() : folderName;
+              return folderName ? [{ folderName, name: name || folderName }] : [];
+            })
+          : [];
+        const rawApiName = Array.isArray(encodedApiName) ? encodedApiName[0] : encodedApiName;
+        if (candidateFolders.length > 1) selection = {
+          candidateFolders,
+          ...(rawApiName ? { apiName: decodeURIComponent(rawApiName) } : {}),
+        };
+      } catch {
+        // 손상된 선택 정보는 일반적인 더미 미일치 요청으로 처리한다.
+      }
+    }
     // 404는 저장된 mock이 없다는 뜻이므로 업스트림으로 넘기고, 그 외 결과는 그대로 반환합니다.
     if (mock && mock.statusCode !== 404) {
       const responseLabelRaw = mock.headers["x-dataforge-response-label"];
@@ -374,7 +413,7 @@ async function handleInterceptClient(
     }
   }
 
-  forwardToUpstream(clientReq, clientRes, body, upstreamPort, startedAt, tranId);
+  forwardToUpstream(clientReq, clientRes, body, upstreamPort, startedAt, tranId, selection);
 }
 
 export async function applyInterceptGatewayFromConfig(): Promise<void> {
@@ -392,7 +431,7 @@ export async function applyInterceptGatewayFromConfig(): Promise<void> {
   }
   if (isInterceptGatewayClientEqualsUpstream(config)) {
     gatewayLastError =
-      "클라이언트 URL 포트와 업스트림 포트가 같습니다. 외부 프로젝트가 정의한 «호출 URL 포트»와 «실제 API listen 포트」는 서로 달라야 합니다. 단일 포트만 쓰는 구조는 이 게이트웨이와 맞지 않습니다.";
+      "클라이언트 URL 포트와 업스트림 포트가 같습니다. 클라이언트가 호출하는 포트와 실제 서버 포트는 서로 달라야 합니다. 단일 포트만 쓰는 구조는 이 연결 방식과 맞지 않습니다.";
     return;
   }
   if (isInterceptGatewayMockUpstreamCollision(config)) {

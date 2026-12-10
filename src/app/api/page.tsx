@@ -23,9 +23,7 @@ import {
   hasRegisteredApiJsonResponse,
   markRegisteredApiJsonResponse,
   setStoredActiveApiResponse,
-  tryParseApiResponseExportBundle,
 } from "@/libs/datadummy/api";
-import { storeApiResponseEditorDraft } from "@/libs/datadummy/editor-draft";
 import {
   deleteSavedApiResponse,
   formatSaveApiResponseUserError,
@@ -78,7 +76,6 @@ function apiNameFromAppPath(): string {
 export default function ProjectApiPage({ apiName }: ProjectApiPageProps) {
   const resolvedApiName = apiName || apiNameFromAppPath();
   const mainScrollRef = useRef<HTMLDivElement>(null);
-  const jsonFileInputRef = useRef<HTMLInputElement>(null);
   const [apisTick, setApisTick] = useState(0);
   const [responseUiTick, setResponseUiTick] = useState(0);
   const [clientReady, setClientReady] = useState(false);
@@ -145,7 +142,7 @@ export default function ProjectApiPage({ apiName }: ProjectApiPageProps) {
 
   const explorerSubtext = useMemo(() => {
     if (!endpoint) {
-      return "목록에 없는 API입니다. 프로젝트에서 등록했는지 확인해 주세요.";
+      return "목록에 없는 API입니다. 더미 폴더에 등록했는지 확인해 주세요.";
     }
     const tran = endpoint.tran?.trim() || "—";
     const desc = endpoint.description?.trim() || "등록된 설명이 없습니다.";
@@ -175,54 +172,11 @@ export default function ProjectApiPage({ apiName }: ProjectApiPageProps) {
     })();
   };
 
-  const importJsonFile = async (file: File): Promise<void> => {
-    try {
-      const text = await file.text();
-      if (!text.trim()) {
-        setDeleteErrorNotice({ open: true, message: "선택한 JSON 파일이 비어 있습니다." });
-        return;
-      }
-
-      const parsed = JSON.parse(text) as unknown;
-      const bundle = tryParseApiResponseExportBundle(parsed);
-      const fileTitle = file.name.replace(/\.json$/i, "").trim() || "가져온 응답";
-      const draftId = storeApiResponseEditorDraft(bundle ?? {
-        title: fileTitle,
-        description: "",
-        editorType: "default",
-        configuration: JSON.stringify(parsed, null, 2),
-        queryParams: {},
-      });
-      const editorType = bundle?.editorType ?? "default";
-      navigateApp(
-        `/api/json?state=new&apiName=${encodeURIComponent(resolvedApiName)}&type=${editorType}&draftId=${encodeURIComponent(draftId)}`,
-      );
-    } catch (error) {
-      setDeleteErrorNotice({
-        open: true,
-        message: error instanceof SyntaxError
-          ? "올바른 JSON 파일이 아닙니다. 파일 형식을 확인해 주세요."
-          : "JSON 파일을 읽지 못했습니다. 다시 선택해 주세요.",
-      });
-    }
-  };
-
   return (
     <div className="flex h-full min-h-0 w-full min-w-0 overflow-x-hidden">
       <Navigation activeProjectSlug={activeProjectSlug} currentApiName={resolvedApiName} onNewProject={() => navigateApp("/")} />
       <div id="app-main" className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden">
         <NoticeModal isOpen={deleteErrorNotice.open} onClose={() => setDeleteErrorNotice({ open: false, message: "" })} message={deleteErrorNotice.message} anchorMain />
-        <input
-          ref={jsonFileInputRef}
-          type="file"
-          accept=".json,application/json"
-          className="hidden"
-          onChange={(event) => {
-            const input = event.currentTarget;
-            const file = input.files?.[0];
-            if (file) void importJsonFile(file).finally(() => { input.value = ""; });
-          }}
-        />
         <div className="border-border-enabled bg-background-white border-b">
           <div className="mx-auto w-full max-w-[1600px] px-6 pt-6">
             <button
@@ -236,7 +190,7 @@ export default function ProjectApiPage({ apiName }: ProjectApiPageProps) {
               }}
               className="typo-caption-1 text-label-assistant hover:text-label-normal mb-1 w-fit cursor-pointer text-left transition-colors"
             >
-              ← 프로젝트로 돌아가기
+              ← 더미 폴더로 돌아가기
             </button>
           </div>
           <ApiExplorerHeader
@@ -248,7 +202,6 @@ export default function ProjectApiPage({ apiName }: ProjectApiPageProps) {
             onNewResponseClick={() => {
               navigateApp(`/api/json?state=new&apiName=${encodeURIComponent(resolvedApiName)}&type=default`);
             }}
-            onJsonAddClick={() => jsonFileInputRef.current?.click()}
             onSettingsClick={() => {
               navigateApp(getJsonEditorHrefForSelectedValue(resolvedApiName, checkedValue));
             }}
@@ -271,7 +224,7 @@ export default function ProjectApiPage({ apiName }: ProjectApiPageProps) {
             {!endpoint ? (
               <div className="flex flex-col items-center justify-center px-6 py-20 text-center">
                 <p className="typo-body-1-normal text-label-assistant">
-                  「{resolvedApiName}」에 해당하는 저장된 API를 찾을 수 없습니다. 프로젝트 목록에서 API를 등록했는지 확인해 주세요.
+                  「{resolvedApiName}」에 해당하는 저장된 API를 찾을 수 없습니다. 더미 폴더에서 API를 등록했는지 확인해 주세요.
                 </p>
               </div>
             ) : !clientReady ? (
@@ -323,7 +276,7 @@ export default function ProjectApiPage({ apiName }: ProjectApiPageProps) {
                 onDeletePersistedResponse={async (item: ApiResponseItem) => {
                   const p = getProjectForApiName(resolvedApiName);
                   if (!p) {
-                    setDeleteErrorNotice({ open: true, message: "프로젝트를 찾을 수 없습니다." });
+                    setDeleteErrorNotice({ open: true, message: "더미 폴더를 찾을 수 없습니다." });
                     return;
                   }
                   const result = await deleteSavedApiResponse(p.id, resolvedApiName, item.value);

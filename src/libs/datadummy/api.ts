@@ -29,7 +29,7 @@ export interface ActiveApiResponseState {
   configuration: string;
 }
 
-/** JSON 추출·가져오기 공통: TYPE 드롭다운과 동일 */
+/** 응답 편집 화면과 목록에서 공통으로 사용하는 응답 유형 */
 export const API_RESPONSE_TYPE_OPTIONS = [
   { value: "기본", type: "default" as const },
   { value: "테스트", type: "test" as const },

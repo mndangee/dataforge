@@ -9,7 +9,7 @@ import ProjectCard from "@/components/main/ProjectCard";
 import NoProject from "@/components/main/NoProject";
 
 // Libs
-import { deleteProject, formatDeleteProjectUserError } from "@/libs/projects/store";
+import { deleteProject, formatDeleteProjectUserError, getEndpointsForProject } from "@/libs/projects/store";
 
 // Types
 import type { Project } from "@/types";
@@ -18,6 +18,7 @@ interface IProjectListProps {
   folderId: string;
   projects: Project[];
   onProjectsChange?: () => void;
+  activeFolderName?: string | null;
 }
 
 export default function ProjectsList(props: IProjectListProps) {
@@ -26,6 +27,9 @@ export default function ProjectsList(props: IProjectListProps) {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const [deleteNotice, setDeleteNotice] = useState("");
+  const orderedProjects = [...props.projects].sort(
+    (a, b) => Number(b.isFavorite) - Number(a.isFavorite) || new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime(),
+  );
 
   useEffect(() => {
     const visibleIds = new Set(props.projects.map((project) => project.id));
@@ -53,8 +57,8 @@ export default function ProjectsList(props: IProjectListProps) {
       props.onProjectsChange?.();
       setDeleteNotice(
         failures.length > 0
-          ? `${deletedCount}개 프로젝트를 삭제했습니다.\n\n삭제하지 못한 프로젝트 ${failures.length}개\n${failures.join("\n")}`
-          : `${deletedCount}개 프로젝트를 삭제했습니다.`,
+          ? `${deletedCount}개 더미 폴더를 삭제했습니다.\n\n삭제하지 못한 더미 폴더 ${failures.length}개\n${failures.join("\n")}`
+          : `${deletedCount}개 더미 폴더를 삭제했습니다.`,
       );
     } finally {
       setIsLoading(false);
@@ -69,7 +73,7 @@ export default function ProjectsList(props: IProjectListProps) {
           <div className="mt-6 flex min-h-9 flex-wrap items-center justify-end gap-2">
             {selectionMode ? (
               <>
-                <span className="typo-body-2-normal text-label-assistant mr-auto">{selectedIds.size}개 프로젝트 선택</span>
+                <span className="typo-body-2-normal text-label-assistant mr-auto">{selectedIds.size}개 더미 폴더 선택</span>
                 <Btn
                   category="secondary"
                   variant
@@ -85,14 +89,16 @@ export default function ProjectsList(props: IProjectListProps) {
                 </Btn>
               </>
             ) : (
-              <Btn category="secondary" variant size="small" width="auto" onClick={() => setSelectionMode(true)}>프로젝트 일괄 삭제</Btn>
+              <Btn category="secondary" variant size="small" width="auto" onClick={() => setSelectionMode(true)}>더미 폴더 일괄 삭제</Btn>
             )}
           </div>
-          <div className="mt-4 grid grid-cols-1 gap-6 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
-            {props.projects.map((project) => (
+          <div className="border-border-enabled mt-4 overflow-hidden rounded-xl border bg-white">
+            {orderedProjects.map((project) => (
               <ProjectCard
                 key={project.id}
                 project={project}
+                apiCount={getEndpointsForProject(project.id).length}
+                active={Boolean(props.activeFolderName && project.folderName === props.activeFolderName)}
                 setIsLoading={setIsLoading}
                 onProjectsChange={props.onProjectsChange}
                 selectionMode={selectionMode}
@@ -110,8 +116,8 @@ export default function ProjectsList(props: IProjectListProps) {
           </div>
           <ConfirmModal
             isOpen={deleteConfirmOpen}
-            title="선택한 프로젝트를 삭제할까요?"
-            message={`${selectedIds.size}개 프로젝트와 그 안의 API·더미 응답이 모두 삭제되며 복구할 수 없습니다.`}
+            title="선택한 더미 폴더를 삭제할까요?"
+            message={`${selectedIds.size}개 더미 폴더와 그 안의 API·더미 응답이 모두 삭제되며 복구할 수 없습니다.`}
             cancelLabel="취소"
             confirmLabel="삭제"
             onClose={() => setDeleteConfirmOpen(false)}
