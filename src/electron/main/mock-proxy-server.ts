@@ -1,3 +1,5 @@
+import { folderForTran, transactionKey } from "../../libs/projects/mock-selection";
+import type { ApiIdentity } from "../../libs/projects/api-identity";
 import http from "node:http";
 import net from "node:net";
 import { promises as fs } from "node:fs";
@@ -5,7 +7,8 @@ import { homedir } from "node:os";
 import { basename, join } from "node:path";
 
 import { ipcMain } from "electron";
-import type { AppProxyConfig, MockActiveApiResponseRef, MockProfileType } from "@/types";
+import { readRequestKeys } from "./request-tran-id";
+import type { AppProxyConfig, MockProfileType } from "@/types";
 
 import { applyFallbackSpawnFromConfig, getFallbackSpawnStatus, stopFallbackSpawn, type FallbackSpawnStatus } from "./fallback-spawn";
 import { getUpstreamSpawnStatus, type UpstreamSpawnStatus } from "./upstream-spawn";
@@ -14,19 +17,21 @@ import {
   clearRecentProxyRequests,
   getInterceptGatewayStatus,
   getRecentProxyRequests,
+  MOCK_API_SOURCE_HEADER,
   type InterceptGatewayStatus,
 } from "./intercept-gateway";
 import { tryParseApiResponseExportBundle } from "@/libs/datadummy/api";
 import { hasActiveProxyTakeover } from "./proxy-port-takeover";
 import {
+  getMockDataRevision,
   isInterceptGatewayMockPortCollision,
   isInterceptGatewayMockUpstreamCollision,
-  listDiskProjectRootPaths,
-  readApisIndex,
+  readMockProjectCatalog,
   readAppProxyConfigDisk,
-  readManifest,
   readResponsesStoreFromDisk,
   type ProjectManifest,
+  type ResponseStoreFile,
+  type MockProjectFiles,
 } from "./project-fs";
 
 type StoreRow = {
@@ -42,52 +47,57 @@ let activePort: number | null = null;
 let lastError: string | undefined;
 let applyQueue: Promise<void> = Promise.resolve();
 
-type MockProjectSnapshot = {
-  root: string;
-  manifest: ProjectManifest | null;
-  apis: Awaited<ReturnType<typeof readApisIndex>>;
-  responses: { byApiName: Record<string, StoreRow[]> };
-};
-
 type MockRuntimeSnapshot = {
   config: AppProxyConfig;
-  projects: MockProjectSnapshot[];
+  projects: MockProjectFiles[];
 };
 
 // 프로젝트 화면이 처음 뜰 때 몰리는 요청은 같은 스냅샷을 공유합니다.
 // 응답 편집 직후에도 빠르게 최신 값으로 바뀌도록 유효 시간은 짧게 유지합니다.
 const MOCK_RUNTIME_CACHE_MS = 500;
-let runtimeSnapshotCache: { expiresAt: number; value: MockRuntimeSnapshot } | null = null;
-let runtimeSnapshotLoading: Promise<MockRuntimeSnapshot> | null = null;
+type MockRuntimeCache = {
+  revision: number;
+  ready?: { expiresAt: number; value: MockRuntimeSnapshot };
+  loading?: Promise<MockRuntimeSnapshot>;
+};
+
+let runtimeSnapshotCache: MockRuntimeCache | null = null;
+let responseStores = new WeakMap<ResponseStoreFile, ReturnType<typeof readResponsesStoreFromDisk>>();
+
+function loadResponseStore(file: ResponseStoreFile): ReturnType<typeof readResponsesStoreFromDisk> {
+  const cache = responseStores;
+  const cached = cache.get(file);
+  if (cached) return cached;
+  const loading = readResponsesStoreFromDisk(file).then((store) => {
+    if (!file.keys) cache.delete(file);
+    return store;
+  });
+  cache.set(file, loading);
+  return loading;
+}
 
 function clearMockRuntimeSnapshot(): void {
   runtimeSnapshotCache = null;
+  responseStores = new WeakMap();
 }
 
 async function getMockRuntimeSnapshot(): Promise<MockRuntimeSnapshot> {
-  const now = Date.now();
-  if (runtimeSnapshotCache && runtimeSnapshotCache.expiresAt > now) return runtimeSnapshotCache.value;
-  if (runtimeSnapshotLoading) return runtimeSnapshotLoading;
+  const revision = getMockDataRevision();
+  if (runtimeSnapshotCache?.revision !== revision) runtimeSnapshotCache = { revision };
+  // 저장 전에 시작한 디스크 읽기는 해당 요청의 캐시에만 결과를 남긴다.
+  const cache = runtimeSnapshotCache;
+  if (cache.ready && cache.ready.expiresAt > Date.now()) return cache.ready.value;
+  if (cache.loading) return cache.loading;
 
-  runtimeSnapshotLoading = (async () => {
-    const [config, projectRoots] = await Promise.all([readAppProxyConfigDisk(), listDiskProjectRootPaths()]);
-    const projects = await Promise.all(
-      projectRoots.map(async (root): Promise<MockProjectSnapshot> => {
-        const [manifest, apis, responses] = await Promise.all([
-          readManifest(root),
-          readApisIndex(root),
-          readResponsesStoreFromDisk(root),
-        ]);
-        return { root, manifest, apis, responses };
-      }),
-    );
+  cache.loading = (async () => {
+    const [config, projects] = await Promise.all([readAppProxyConfigDisk(), readMockProjectCatalog()]);
     const value = { config, projects };
-    runtimeSnapshotCache = { expiresAt: Date.now() + MOCK_RUNTIME_CACHE_MS, value };
+    cache.ready = { expiresAt: Date.now() + MOCK_RUNTIME_CACHE_MS, value };
     return value;
   })().finally(() => {
-    runtimeSnapshotLoading = null;
+    cache.loading = undefined;
   });
-  return runtimeSnapshotLoading;
+  return cache.loading;
 }
 
 export function getMockProxyStatus(): {
@@ -171,13 +181,13 @@ export async function getMockProxyDiagnostics(): Promise<{
   const requestConnection: ProxyDiagnosticStep = !enabled
     ? { state: "inactive", title: "클라이언트 요청", detail: "아직 연결을 시작하지 않았습니다.", port: gateway?.clientPort }
     : status.interceptGateway.listening
-      ? { state: "healthy", title: "클라이언트 요청", detail: "클라이언트 요청을 DataForge가 받고 있습니다.", port: status.interceptGateway.port ?? gateway?.clientPort }
+      ? { state: "healthy", title: "클라이언트 요청", detail: "클라이언트 요청을 DummyBridge가 받고 있습니다.", port: status.interceptGateway.port ?? gateway?.clientPort }
       : { state: "error", title: "클라이언트 요청", detail: "현재 서버 포트에서 요청을 받을 수 없습니다.", port: gateway?.clientPort, solution: "해당 포트를 사용하는 프로그램을 확인한 뒤 다시 연결해 주세요." };
   const dummyServer: ProxyDiagnosticStep = !enabled
     ? { state: "inactive", title: "더미 응답", detail: "연결을 시작하면 자동으로 준비됩니다.", port: config.proxyServer.port }
     : status.listening
       ? { state: "healthy", title: "더미 응답", detail: "저장된 응답을 사용할 준비가 됐습니다.", port: status.port ?? config.proxyServer.port }
-      : { state: "error", title: "더미 응답", detail: "DataForge 내부 서버를 시작하지 못했습니다.", port: config.proxyServer.port, solution: "추가 설정에서 DataForge 내부 포트를 변경해 보세요." };
+      : { state: "error", title: "더미 응답", detail: "DummyBridge 내부 서버를 시작하지 못했습니다.", port: config.proxyServer.port, solution: "추가 설정에서 DummyBridge 내부 포트를 변경해 보세요." };
   const projectServer: ProxyDiagnosticStep = !enabled
     ? { state: "inactive", title: "실제 서버", detail: "연결을 시작하면 서버 상태를 확인합니다.", port: upstreamPort }
     : upstreamReachable
@@ -191,7 +201,7 @@ export async function getMockProxyDiagnostics(): Promise<{
             : { state: "inactive", title: "실제 서버", detail: "실제 서버는 연결되지 않았습니다. 저장된 더미 응답만 사용할 수 있습니다.", port: upstreamPort, solution: `실제 서버 응답도 필요하면 실제 서버를 ${upstreamPort} 포트로 실행해 주세요.` };
   const autoRestore: ProxyDiagnosticStep = hasActiveProxyTakeover()
     ? { state: "healthy", title: "원래 서버 복구", detail: "연결을 끊거나 앱을 종료하면 원래 포트로 복구합니다.", port: gateway?.clientPort }
-    : { state: "inactive", title: "원래 서버 복구", detail: "DataForge가 종료한 기존 서버가 없습니다.", port: gateway?.clientPort };
+    : { state: "inactive", title: "원래 서버 복구", detail: "DummyBridge가 종료한 기존 서버가 없습니다.", port: gateway?.clientPort };
 
   const required = upstreamManaged ? [requestConnection, dummyServer, projectServer] : [requestConnection, dummyServer];
   const overall: ProxyDiagnosticState = required.some((step) => step.state === "error")
@@ -238,7 +248,7 @@ function buildMergedCorsHeaders(manifests: ProjectManifest[], req: http.Incoming
   const origin = typeof req.headers.origin === "string" ? req.headers.origin : undefined;
   const base: Record<string, string> = {
     "Access-Control-Allow-Methods": "GET,POST,PUT,PATCH,DELETE,OPTIONS",
-    "Access-Control-Allow-Headers": "Origin, X-Requested-With, Content-Type, Accept, Authorization, Cache-Control, X-DIRECT-CLIENT-ID",
+    "Access-Control-Allow-Headers": "Origin, X-Requested-With, Content-Type, Accept, Authorization, Cache-Control, X-DIRECT-CLIENT-ID, Header, X-Tran-Id, TranId, X-Mock-Key",
   };
   if (allowed.size === 0 || !origin) {
     base["Access-Control-Allow-Origin"] = "*";
@@ -259,49 +269,6 @@ function parseMockApiPath(pathname: string): string | null {
   }
 }
 
-function tranIdFromPath(pathname: string): string | null {
-  const m = pathname.match(/\/([A-Za-z0-9_.-]+)\.do\/?$/i);
-  if (!m?.[1]) return null;
-  return m[1].trim() || null;
-}
-
-function looksLikeTransactionFormUrlEncoded(rawBody: string, contentType: string): boolean {
-  const ct = (contentType || "").toLowerCase();
-  if (ct.includes("application/json")) return false;
-  const s = rawBody.trimStart();
-  return s.startsWith("header=") && /(^|&)body=/.test(rawBody);
-}
-
-/** `POST /api` 본문(header JSON)에서 tranId 추출 */
-function tranIdFromGatewayBody(rawBody: string, contentType: string): string | null {
-  const ct = (contentType || "").toLowerCase();
-  try {
-    if (ct.includes("application/x-www-form-urlencoded") || looksLikeTransactionFormUrlEncoded(rawBody, contentType)) {
-      const params = new URLSearchParams(rawBody);
-      const h = params.get("header");
-      if (h) {
-        const header = JSON.parse(h) as { tranId?: string };
-        const t = header?.tranId != null ? String(header.tranId).trim() : "";
-        return t || null;
-      }
-    } else if (ct.includes("application/json")) {
-      const j = JSON.parse(rawBody) as { header?: string | { tranId?: string } };
-      if (j && typeof j === "object") {
-        const hdr = typeof j.header === "string" ? (JSON.parse(j.header) as { tranId?: string }) : j.header;
-        const t = hdr?.tranId != null ? String(hdr.tranId).trim() : "";
-        return t || null;
-      }
-    }
-  } catch {
-    /* ignore */
-  }
-  return null;
-}
-
-function mergeTranId(pathname: string, rawBody: string, contentType: string): string | null {
-  return tranIdFromPath(pathname) ?? tranIdFromGatewayBody(rawBody, contentType);
-}
-
 const MAX_MOCK_LATENCY_MS = 300_000;
 
 function pickMockLatencyMs(map: Record<string, number>, key: string): number | null {
@@ -313,8 +280,9 @@ function pickMockLatencyMs(map: Record<string, number>, key: string): number | n
 }
 
 /** API 상세에 저장한 지연(ms) — 요청 lookup 키·tran·API 이름·별칭 모두 시도 */
-async function resolveMockLatencyMs(cfg: AppProxyConfig, lookupKey: string, projects: MockProjectSnapshot[]): Promise<number> {
-  const map = cfg.mockApiLatencyMs ?? {};
+function resolveMockLatencyMs(cfg: AppProxyConfig, lookupKey: string, projects: MockProjectFiles[]): number {
+  const map = cfg.mockApiLatencyMs;
+  if (!map || !Object.keys(map).length) return 0;
   const direct = pickMockLatencyMs(map, lookupKey);
   if (direct != null && direct > 0) return direct;
 
@@ -370,56 +338,27 @@ function shouldTryDirectFallback(method: string, pathname: string): boolean {
   return /^\/vd\/data\/[a-zA-Z0-9_.-]+\.do$/i.test(pathname);
 }
 
-function extractMockKeyFromGenericBody(rawBody: string, contentType: string): string | null {
-  const ct = (contentType || "").toLowerCase();
-  try {
-    if (ct.includes("application/json")) {
-      const j = JSON.parse(rawBody) as { mockKey?: unknown; key?: unknown; tranId?: unknown };
-      const k = typeof j?.mockKey === "string" ? j.mockKey : typeof j?.key === "string" ? j.key : typeof j?.tranId === "string" ? j.tranId : "";
-      return k.trim() || null;
-    }
-    if (ct.includes("application/x-www-form-urlencoded") || looksLikeTransactionFormUrlEncoded(rawBody, contentType)) {
-      const params = new URLSearchParams(rawBody);
-      const direct = params.get("mockKey") ?? params.get("key") ?? params.get("tranId");
-      if (direct?.trim()) return direct.trim();
-      const h = params.get("header");
-      if (h) {
-        const header = JSON.parse(h) as { tranId?: string };
-        const t = header?.tranId != null ? String(header.tranId).trim() : "";
-        return t || null;
-      }
-    }
-  } catch {
-    /* ignore */
-  }
-  return null;
-}
-
-function resolveMockLookupKey(args: {
-  profile: MockProfileType;
-  method: string;
-  pathname: string;
-  searchParams: URLSearchParams;
-  rawBody: string;
-  contentType: string;
-  headers: http.IncomingHttpHeaders;
-}): { lookupKey: string | null; envelopeTranId: string | null } {
-  const { profile, method, pathname, searchParams, rawBody, contentType, headers } = args;
+async function resolveMockLookupKey(
+  profile: MockProfileType,
+  req: http.IncomingMessage,
+  url: URL | null,
+  searchParams: URLSearchParams,
+  rawBody: string,
+): Promise<{ lookupKey: string | null; tranId?: string }> {
+  const pathname = url?.pathname ?? "/";
+  const apiName = parseMockApiPath(pathname)?.trim() || null;
   if (profile === "legacy-tran-envelope") {
-    const directTranId = shouldTryDirectFallback(method, pathname) ? mergeTranId(pathname, rawBody, contentType) : null;
-    const apiName = parseMockApiPath(pathname);
-    return { lookupKey: (directTranId ?? apiName)?.trim() ?? null, envelopeTranId: directTranId };
+    if (!shouldTryDirectFallback(req.method ?? "GET", pathname)) return { lookupKey: apiName };
+    const { tranId } = await readRequestKeys(req.headers, url, rawBody);
+    return { lookupKey: tranId ?? apiName, tranId };
   }
 
-  const apiName = parseMockApiPath(pathname);
-  if (apiName?.trim()) return { lookupKey: apiName.trim(), envelopeTranId: null };
-  const headerKey = typeof headers["x-mock-key"] === "string" ? headers["x-mock-key"].trim() : "";
-  if (headerKey) return { lookupKey: headerKey, envelopeTranId: null };
-  const queryKey = searchParams.get("mockKey")?.trim() || searchParams.get("key")?.trim() || searchParams.get("tranId")?.trim() || "";
-  if (queryKey) return { lookupKey: queryKey, envelopeTranId: null };
-  const bodyKey = extractMockKeyFromGenericBody(rawBody, contentType);
-  if (bodyKey) return { lookupKey: bodyKey, envelopeTranId: null };
-  return { lookupKey: null, envelopeTranId: null };
+  const headerKey = req.headers["x-mock-key"];
+  const explicitKey = apiName || (typeof headerKey === "string" && headerKey.trim()) || searchParams.get("mockKey")?.trim() || searchParams.get("key")?.trim();
+  if (explicitKey) return { lookupKey: explicitKey };
+  const { tranId, mockKey } = await readRequestKeys(req.headers, url, rawBody, profile);
+  if (mockKey) return { lookupKey: mockKey };
+  return { lookupKey: tranId || searchParams.get("tranId")?.trim() || null, tranId };
 }
 
 function toEnvelopeBodyValue(data: unknown): unknown {
@@ -493,41 +432,62 @@ function mergePageQueryParams(requestParams: URLSearchParams, referer: string | 
   return merged;
 }
 
-type PickedConfiguration = { configuration: string; label?: string; value?: string; editorType: string; apiName?: string };
+type PickedConfiguration = { configuration: string; label?: string; value?: string; editorType: string };
+type ProjectConfiguration = PickedConfiguration & { apiName: string; tranId?: string; apiSource: ApiIdentity | null };
 
-function findStoreRows(store: { byApiName: Record<string, StoreRow[]> }, apiName: string): StoreRow[] | undefined {
-  const direct = store.byApiName[apiName];
-  if (direct) return direct;
-  const normalized = normalizeMockLookupKey(apiName);
-  const matchedKey = Object.keys(store.byApiName).find((key) => normalizeMockLookupKey(key) === normalized);
-  return matchedKey ? store.byApiName[matchedKey] : undefined;
-}
-
-function selectedFolderForLookup(
-  selections: Record<string, string> | undefined,
-  lookupKey: string,
-  aliases?: Record<string, string>,
-): string | null {
-  if (!selections) return null;
-  for (const key of expandMockPathKeys(lookupKey, aliases)) {
-    const direct = selections[key]?.trim();
-    if (direct) return direct;
-    const normalized = normalizeMockLookupKey(key);
-    const matched = Object.entries(selections).find(([candidate]) => normalizeMockLookupKey(candidate) === normalized)?.[1]?.trim();
-    if (matched) return matched;
-  }
-  return null;
-}
-
-function pickConfiguration(
-  rows: StoreRow[] | undefined,
-  active: MockActiveApiResponseRef | null | undefined,
+function pickProjectConfiguration(
+  project: MockProjectFiles,
+  store: Record<string, StoreRow[]>,
+  key: string,
+  config: AppProxyConfig,
+  legacyValue: string | undefined,
   searchParams: URLSearchParams,
-  activeOnly = false,
-): PickedConfiguration | null {
+  activeOnly: boolean,
+): ProjectConfiguration | null {
+  const normalized = normalizeMockLookupKey(key);
+  const storeKey = Object.hasOwn(store, key) ? key : Object.keys(store).find((name) => normalizeMockLookupKey(name) === normalized);
+  if (!storeKey) return null;
+
+  const exact = project.apis.find((row) => row.name === storeKey);
+  const matches = exact ? [exact] : project.apis.filter((row) => normalizeMockLookupKey(row.name) === normalized || normalizeMockLookupKey(row.tran) === normalized);
+  const endpoint = matches.length === 1 ? matches[0] : undefined;
+  const apiSource = project.manifest && endpoint ? { projectId: project.manifest.id, apiId: endpoint.id } : null;
+  const scoped = apiSource ? config.mockResponseValuesByApi?.[apiSource.projectId]?.[apiSource.apiId] : undefined;
+  const value = scoped === undefined ? legacyValue : scoped;
+  if (activeOnly && !value) return null;
+  const picked = pickConfiguration(store[storeKey], activeOnly ? value : undefined, searchParams, activeOnly);
+  return picked && { ...picked, apiName: endpoint?.name ?? storeKey, tranId: endpoint?.tran.trim(), apiSource };
+}
+
+function selectedFolderForLookup(config: AppProxyConfig, projects: MockProjectFiles[], lookupKey: string): string | undefined {
+  const selections = config.mockTranFolderSelections;
+  if (!selections || !Object.keys(selections).length) return undefined;
+  const direct = folderForTran(selections, lookupKey);
+  if (direct) return direct;
+  const keys = expandMockPathKeys(lookupKey, config.mockTranAliases);
+  const normalized = new Set([...keys].map(transactionKey));
+  const transactions = new Set<string>();
+  for (const project of projects) {
+    for (const api of project.apis) {
+      if (normalized.has(transactionKey(api.name)) || normalized.has(transactionKey(api.tran))) transactions.add(transactionKey(api.tran || api.name));
+    }
+  }
+  // API 이름이나 별칭으로 호출해도 같은 트랜의 선택을 따른다.
+  if (transactions.size === 1) {
+    const [tran] = transactions;
+    const selected = folderForTran(selections, tran);
+    if (selected) return selected;
+  }
+  for (const key of keys) {
+    const selected = folderForTran(selections, key);
+    if (selected) return selected;
+  }
+  return undefined;
+}
+
+function pickConfiguration(rows: StoreRow[] | undefined, responseValue: string | null | undefined, searchParams: URLSearchParams, activeOnly = false): PickedConfiguration | null {
   if (!rows?.length) return null;
 
-  const responseValue = active?.responseValue?.trim();
   const activeRow = responseValue ? rows.find((row) => (row.value ?? "").trim() === responseValue) : undefined;
   // 사용자가 조건 없는 응답을 명시적으로 선택했다면 URL 쿼리보다 우선한다.
   if (activeRow && queryConditionCount(activeRow) === 0) {
@@ -574,40 +534,6 @@ function pickConfiguration(
   return configuration ? { configuration, label: fallback.label, value: fallback.value, editorType: fallback.editorType } : null;
 }
 
-/** tran·별칭으로 들어온 요청에 대해 API 이름에 저장된 활성 응답을 찾음 */
-async function resolveActiveMockResponseRef(
-  projects: MockProjectSnapshot[],
-  pathKey: string,
-  tranAliases: Record<string, string> | undefined,
-  activeByApiName?: Record<string, MockActiveApiResponseRef>,
-): Promise<MockActiveApiResponseRef | undefined> {
-  if (!activeByApiName || Object.keys(activeByApiName).length === 0) return undefined;
-
-  const trimmed = pathKey.trim();
-  if (trimmed && activeByApiName[trimmed]) return activeByApiName[trimmed];
-
-  const pathVariants = expandMockPathKeys(pathKey, tranAliases);
-  for (const pv of pathVariants) {
-    if (activeByApiName[pv]) return activeByApiName[pv];
-  }
-
-  for (const pv of pathVariants) {
-    const norm = normalizeMockLookupKey(pv);
-    for (const project of projects) {
-      for (const row of project.apis) {
-        const t = row.tran.trim();
-        const n = row.name.trim();
-        if (!n && !t) continue;
-        const matches = t === pv || n === pv || normalizeMockLookupKey(t) === norm || normalizeMockLookupKey(n) === norm;
-        if (!matches) continue;
-        if (n && activeByApiName[n]) return activeByApiName[n];
-        if (t && activeByApiName[t]) return activeByApiName[t];
-      }
-    }
-  }
-  return undefined;
-}
-
 /** `tran`·스토어 키(`name`)·URL 조각 비교용 */
 function normalizeMockLookupKey(s: string): string {
   return s
@@ -647,56 +573,27 @@ function expandMockPathKeys(pathKey: string, tranAliases?: Record<string, string
  * `responses-store.json`의 `byApiName` 키를 찾아 설정 응답 JSON을 반환.
  * metadata 동기화 후 스토어 키가 영문키만 있어도, 트랜 ID로 호출되면 index에서 매핑한다.
  */
-async function findRawConfigurationFromProjects(
-  projects: MockProjectSnapshot[],
-  pathKey: string,
-  tranAliases?: Record<string, string>,
-  activeByApiName?: Record<string, MockActiveApiResponseRef>,
-  searchParams: URLSearchParams = new URLSearchParams(),
-): Promise<PickedConfiguration | null> {
-  const pathVariants = expandMockPathKeys(pathKey, tranAliases);
-  if (pathVariants.size === 0) return null;
-
-  const keysToTry = new Set<string>(pathVariants);
-  const resolvedActive = await resolveActiveMockResponseRef(projects, pathKey, tranAliases, activeByApiName);
-
-  for (const pv of pathVariants) {
-    const norm = normalizeMockLookupKey(pv);
-    for (const project of projects) {
-      for (const row of project.apis) {
-        const t = row.tran.trim();
-        const n = row.name.trim();
-        if (!n && !t) continue;
-        if (
-          t === pv ||
-          n === pv ||
-          normalizeMockLookupKey(t) === norm ||
-          normalizeMockLookupKey(n) === norm
-        ) {
-          keysToTry.add(n);
-          if (t) keysToTry.add(t);
-        }
-      }
+async function findProjectResponse(project: MockProjectFiles, pathKey: string, config: AppProxyConfig, searchParams: URLSearchParams): Promise<ProjectConfiguration | null> {
+  const variants = expandMockPathKeys(pathKey, config.mockTranAliases);
+  const normalized = new Set([...variants].map(normalizeMockLookupKey));
+  const keys = new Set(variants);
+  for (const row of project.apis) {
+    const tran = row.tran.trim();
+    const name = row.name.trim();
+    if (normalized.has(normalizeMockLookupKey(tran)) || normalized.has(normalizeMockLookupKey(name))) {
+      if (name) keys.add(name);
+      if (tran) keys.add(tran);
     }
   }
-
-  if (resolvedActive) {
-    for (const k of keysToTry) {
-      if (!k) continue;
-      for (const project of projects) {
-        const rows = findStoreRows(project.responses, k);
-        const picked = pickConfiguration(rows, resolvedActive, searchParams, true);
-        if (picked != null) return { ...picked, apiName: k };
-      }
-    }
-  }
-
-  for (const k of keysToTry) {
-    if (!k) continue;
-    for (const project of projects) {
-      const rows = findStoreRows(project.responses, k);
-      const picked = pickConfiguration(rows, undefined, searchParams);
-      if (picked != null) return { ...picked, apiName: k };
+  const knownKeys = project.file.keys;
+  if (knownKeys && ![...keys].some((key) => knownKeys.has(transactionKey(key)))) return null;
+  const { byApiName } = await loadResponseStore(project.file);
+  const legacyValue = [...keys].map((key) => config.mockActiveApiResponses?.[key]?.responseValue).find(Boolean);
+  const hasSelections = legacyValue || (project.manifest && config.mockResponseValuesByApi?.[project.manifest.id]);
+  for (const activeOnly of hasSelections ? [true, false] : [false]) {
+    for (const key of keys) {
+      const picked = pickProjectConfiguration(project, byApiName, key, config, legacyValue, searchParams, activeOnly);
+      if (picked) return picked;
     }
   }
   return null;
@@ -741,23 +638,11 @@ async function handleMockRequest(req: http.IncomingMessage, res: http.ServerResp
   const snapshot = await getMockRuntimeSnapshot();
   const diskCfg = snapshot.config;
   const allProjects = snapshot.projects;
-  const servingFolderName = diskCfg.proxyServer.servingFolderName?.trim() ?? "";
-  const primaryProjects = servingFolderName
-    ? allProjects.filter((project) => normalizeMockLookupKey(basename(project.root)) === normalizeMockLookupKey(servingFolderName))
-    : [];
-  const manifests = allProjects.flatMap((project) => (project.manifest ? [project.manifest] : []));
+  const manifests = allProjects.map((project) => project.manifest);
   const cors = buildMergedCorsHeaders(manifests, req);
 
-  const urlRaw = req.url ?? "/";
-  let pathname = "/";
-  let searchParams = new URLSearchParams();
-  try {
-    const u = new URL(urlRaw, "http://127.0.0.1");
-    pathname = u.pathname;
-    searchParams = mergePageQueryParams(u.searchParams, req.headers.referer);
-  } catch {
-    pathname = "/";
-  }
+  const url = URL.parse(req.url ?? "/", "http://127.0.0.1");
+  const searchParams = mergePageQueryParams(url?.searchParams ?? new URLSearchParams(), req.headers.referer);
 
   if (req.method === "OPTIONS") {
     res.writeHead(204, cors);
@@ -766,7 +651,6 @@ async function handleMockRequest(req: http.IncomingMessage, res: http.ServerResp
   }
 
   const method = req.method ?? "GET";
-  const contentType = typeof req.headers["content-type"] === "string" ? req.headers["content-type"] : "";
   const rawBody =
     method === "GET" || method === "HEAD"
       ? ""
@@ -778,15 +662,7 @@ async function handleMockRequest(req: http.IncomingMessage, res: http.ServerResp
         });
   const methodOk = ["GET", "POST", "PUT", "PATCH", "DELETE"].includes(method);
   const profile = diskCfg.mockProfile ?? "legacy-tran-envelope";
-  const { lookupKey, envelopeTranId } = resolveMockLookupKey({
-    profile,
-    method,
-    pathname,
-    searchParams,
-    rawBody,
-    contentType,
-    headers: req.headers,
-  });
+  const { lookupKey, tranId } = await resolveMockLookupKey(profile, req, url, searchParams, rawBody);
   if (!lookupKey || !methodOk) {
     res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8", ...cors });
     res.end("not found");
@@ -795,27 +671,33 @@ async function handleMockRequest(req: http.IncomingMessage, res: http.ServerResp
 
   const tranAliases = diskCfg.mockTranAliases;
 
-  let pickedConfig = primaryProjects.length > 0
-    ? await findRawConfigurationFromProjects(primaryProjects, lookupKey, tranAliases, diskCfg.mockActiveApiResponses, searchParams)
-    : null;
+  const savedFolder = selectedFolderForLookup(diskCfg, allProjects, lookupKey);
+  const preferredName = savedFolder ?? diskCfg.proxyServer.servingFolderName;
+  const preferred = preferredName
+    ? (allProjects.find((project) => basename(project.root) === preferredName) ??
+      allProjects.find((project) => normalizeMockLookupKey(basename(project.root)) === normalizeMockLookupKey(preferredName)))
+    : undefined;
+  let pickedConfig = preferred ? await findProjectResponse(preferred, lookupKey, diskCfg, searchParams) : null;
 
-  const savedFolder = selectedFolderForLookup(diskCfg.mockTranFolderSelections, lookupKey, tranAliases);
-  if (!pickedConfig && savedFolder) {
-    const savedProjects = allProjects.filter(
-      (project) => normalizeMockLookupKey(basename(project.root)) === normalizeMockLookupKey(savedFolder),
+  // 트랜에 고른 폴더에서 조건에 맞는 응답이 없으면 기존 외부 응답/실제 서버로 전달한다.
+  const selectedApiExists =
+    !pickedConfig &&
+    savedFolder &&
+    preferred &&
+    [...expandMockPathKeys(lookupKey, tranAliases)].some((variant) => {
+      const key = transactionKey(variant);
+      return preferred.apis.some((api) => key === transactionKey(api.tran) || key === transactionKey(api.name));
+    });
+  if (!pickedConfig && !selectedApiExists) {
+    const matches = await Promise.all(
+      allProjects
+        .filter((project) => project !== preferred)
+        .map(async (project) => {
+          const config = await findProjectResponse(project, lookupKey, diskCfg, searchParams);
+          return config ? { project, config } : null;
+        }),
     );
-    if (savedProjects.length > 0) {
-      pickedConfig = await findRawConfigurationFromProjects(savedProjects, lookupKey, tranAliases, diskCfg.mockActiveApiResponses, searchParams);
-    }
-  }
-
-  if (!pickedConfig) {
-    const candidates: Array<{ project: MockProjectSnapshot; config: PickedConfiguration }> = [];
-    for (const project of allProjects) {
-      if (primaryProjects.includes(project)) continue;
-      const config = await findRawConfigurationFromProjects([project], lookupKey, tranAliases, diskCfg.mockActiveApiResponses, searchParams);
-      if (config) candidates.push({ project, config });
-    }
+    const candidates = matches.filter((match) => match !== null);
     if (candidates.length === 1) {
       pickedConfig = candidates[0].config;
     } else if (candidates.length > 1) {
@@ -825,9 +707,9 @@ async function handleMockRequest(req: http.IncomingMessage, res: http.ServerResp
       }));
       res.writeHead(404, {
         "Content-Type": "text/plain; charset=utf-8",
-        "X-DataForge-Selection-Required": "1",
-        "X-DataForge-Candidate-Folders": encodeURIComponent(JSON.stringify(folders)),
-        "X-DataForge-Api-Name": encodeURIComponent(candidates[0].config.apiName || lookupKey),
+        "X-DummyBridge-Selection-Required": "1",
+        "X-DummyBridge-Candidate-Folders": encodeURIComponent(JSON.stringify(folders)),
+        "X-DummyBridge-Api-Name": encodeURIComponent(candidates[0].config.apiName || lookupKey),
         ...cors,
       });
       res.end("multiple dummy folders contain this transaction");
@@ -853,40 +735,44 @@ async function handleMockRequest(req: http.IncomingMessage, res: http.ServerResp
     return;
   }
 
-  let body: string;
   let parsed: unknown;
   try {
     parsed = JSON.parse(rawConfig) as unknown;
-    body = JSON.stringify(parsed);
   } catch {
     res.writeHead(500, { "Content-Type": "text/plain; charset=utf-8", ...cors });
     res.end("invalid configuration json");
     return;
   }
 
-  await sleepMs(await resolveMockLatencyMs(diskCfg, lookupKey, allProjects));
+  const latencyMs = resolveMockLatencyMs(diskCfg, lookupKey, allProjects);
+  if (latencyMs > 0) await sleepMs(latencyMs);
 
   const selectionHeaders = pickedConfig
     ? {
-        "X-DataForge-Response-Label": encodeURIComponent(pickedConfig.label || pickedConfig.editorType),
-        "X-DataForge-Response-Value": encodeURIComponent(pickedConfig.value || ""),
-        "X-DataForge-Api-Name": encodeURIComponent(pickedConfig.apiName || lookupKey),
-        "X-DataForge-Editor-Type": pickedConfig.editorType,
+        [MOCK_API_SOURCE_HEADER]: encodeURIComponent(JSON.stringify(pickedConfig.apiSource)),
+        "X-DummyBridge-Response-Label": encodeURIComponent(pickedConfig.label || pickedConfig.editorType),
+        "X-DummyBridge-Response-Value": encodeURIComponent(pickedConfig.value || ""),
+        "X-DummyBridge-Api-Name": encodeURIComponent(pickedConfig.apiName || lookupKey),
+        "X-DummyBridge-Editor-Type": pickedConfig.editorType,
       }
     : {
-        "X-DataForge-Response-Label": "Default",
-        "X-DataForge-Api-Name": encodeURIComponent(lookupKey),
-        "X-DataForge-Editor-Type": "default",
+        [MOCK_API_SOURCE_HEADER]: "null",
+        "X-DummyBridge-Response-Label": "Default",
+        "X-DummyBridge-Api-Name": encodeURIComponent(lookupKey),
+        "X-DummyBridge-Editor-Type": "default",
       };
 
-  if (profile === "legacy-tran-envelope" && envelopeTranId) {
+  if (method === "POST" && url?.pathname === "/api") {
+    res.setHeader("X-DummyBridge-Tran-Id", encodeURIComponent(tranId ?? pickedConfig?.tranId ?? ""));
+  }
+  if (profile === "legacy-tran-envelope" && tranId) {
     res.writeHead(200, { "Content-Type": "application/javascript; charset=utf-8", ...cors, ...selectionHeaders });
-    res.end(wrapEnvelopeResponse(envelopeTranId, parsed));
+    res.end(wrapEnvelopeResponse(tranId, parsed));
     return;
   }
 
   res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", ...cors, ...selectionHeaders });
-  res.end(body);
+  res.end(JSON.stringify(parsed));
 }
 
 async function applyMockProxyFromConfigNow(): Promise<void> {

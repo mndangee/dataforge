@@ -12,16 +12,16 @@ import DeleteIcon from "@/assets/svg/DeleteIcon";
 
 // Libs
 import { getAppSearchParams, navigateApp } from "@/libs/app-navigation";
-import { API_RESPONSE_TYPE_OPTIONS, getApiResponseItem, markRegisteredApiJsonResponse, setStoredActiveApiResponse } from "@/libs/datadummy/api";
+import { API_RESPONSE_TYPE_OPTIONS, getApiResponseItem, setStoredActiveApiResponse } from "@/libs/datadummy/api";
 import { readApiResponseEditorDraft, removeApiResponseEditorDraft } from "@/libs/datadummy/editor-draft";
 import {
   formatSaveApiResponseUserError,
-  getApiEndpointByName,
-  getProjectForApiName,
+  getProjectRouteSlug,
   persistMockActiveApiResponse,
   upsertSavedApiResponse,
 } from "@/libs/projects/store";
-import { slugify } from "@/libs/datadummy/home";
+import { getApiDetailHref } from "@/libs/projects/api-route";
+import type { ProjectApi } from "@/libs/projects/api-identity";
 
 function escapeHtml(value: string) {
   return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -243,18 +243,19 @@ function EditableCodeEditor({
   );
 }
 
-export default function ApiJsonPage() {
+export default function ApiJsonPage({ api }: { api: ProjectApi }): React.JSX.Element {
+  const { project, endpoint } = api;
+  const detailHref = getApiDetailHref(project.id, endpoint);
   const searchParams = typeof window !== "undefined" ? getAppSearchParams() : null;
   const editorState = searchParams?.get("state") ?? null;
-  const sourceApiName = searchParams?.get("apiName") ?? "";
+  const sourceApiName = endpoint.name;
   const sourceType = searchParams?.get("type") ?? "default";
   const responseValue = searchParams?.get("responseValue") ?? null;
   const draftId = searchParams?.get("draftId") ?? null;
   const isNewState = editorState === "new";
   const importedDraft = isNewState ? readApiResponseEditorDraft(draftId) : null;
-  const jsonNavProject = sourceApiName ? getProjectForApiName(sourceApiName) : null;
-  const jsonNavActiveProjectSlug = jsonNavProject ? slugify(jsonNavProject.name) : null;
-  const selectedResponse = !isNewState && sourceApiName ? getApiResponseItem(sourceApiName, responseValue) : null;
+  const selectedResponse = isNewState ? null : getApiResponseItem(api, responseValue);
+  const savedRowRef = useRef({ value: isNewState ? null : responseValue, updatedAt: selectedResponse?.updatedAt });
   const initialResourceTitle = isNewState ? (importedDraft?.title ?? "") : ((selectedResponse?.label ?? sourceApiName) || "응답");
   const initialDescription = isNewState ? (importedDraft?.description ?? "") : (selectedResponse?.description ?? "");
   const initialConfiguration = isNewState
@@ -272,7 +273,7 @@ export default function ApiJsonPage() {
   );
   const [noticeOpen, setNoticeOpen] = useState(false);
   const [noticeMessage, setNoticeMessage] = useState("");
-  const [noticeNavigateApi, setNoticeNavigateApi] = useState<string | null>(null);
+  const [noticeHref, setNoticeHref] = useState<string | null>(null);
   const [responseOperation, setResponseOperation] = useState<"idle" | "saving" | "applying">("idle");
   const initialEditorSnapshotRef = useRef(importedDraft
     ? JSON.stringify({ importedDraftSaved: false, draftId })
@@ -300,7 +301,6 @@ export default function ApiJsonPage() {
     const parsed = parseQueryConditionRows(queryConditions);
     return parsed.ok ? Object.keys(parsed.value).length : null;
   }, [queryConditions]);
-  const endpoint = useMemo(() => getApiEndpointByName(sourceApiName), [sourceApiName]);
   const jsonIsValid = useMemo(() => parseConfigurationJson(configuration).ok, [configuration]);
 
   useEffect(() => {
@@ -326,17 +326,17 @@ export default function ApiJsonPage() {
     setLeaveConfirmOpen(true);
   };
 
-  const showNotice = useCallback((message: string, navigateToApiAfterClose?: string | null) => {
+  const showNotice = useCallback((message: string, hrefAfterClose?: string | null) => {
     setNoticeMessage(message);
-    setNoticeNavigateApi(navigateToApiAfterClose ?? null);
+    setNoticeHref(hrefAfterClose ?? null);
     setNoticeOpen(true);
   }, []);
 
-  const closeNotice = () => {
-    const nav = noticeNavigateApi;
+  const closeNotice = (): void => {
+    const nav = noticeHref;
     setNoticeOpen(false);
-    setNoticeNavigateApi(null);
-    if (nav) navigateApp(`/api/${encodeURIComponent(nav)}`);
+    setNoticeHref(null);
+    if (nav) navigateApp(nav);
   };
 
   const formatConfigurationOnEditorBlur = useCallback(() => {
@@ -350,10 +350,7 @@ export default function ApiJsonPage() {
     showNotice(JSON_FORMAT_NOTICE_MESSAGE);
   }, [configuration, showNotice]);
 
-  const saveResponseDraft = async (): Promise<
-    | { ok: true; apiKey: string; responseValue: string; editorType: "default" | "test" | "error"; canonical: string }
-    | { ok: false }
-  > => {
+  const saveResponseDraft = async (): Promise<{ ok: true; responseValue: string } | { ok: false }> => {
     const apiKey = sourceApiName.trim();
     if (!apiKey) {
       showNotice("API 이름이 없습니다.");
@@ -369,26 +366,21 @@ export default function ApiJsonPage() {
       showNotice("쿼리 조건의 키를 입력하고, 같은 키를 중복해서 사용할 수 없습니다.");
       return { ok: false };
     }
-    const project = getProjectForApiName(apiKey);
-    if (!project) {
-      showNotice("더미 폴더에 등록된 API를 찾을 수 없습니다.");
-      return { ok: false };
-    }
     const editorType = responseType.type === "test" ? "test" : responseType.type === "error" ? "error" : "default";
-    const valueForUpsert = isNewState ? null : responseValue;
-    const result = await upsertSavedApiResponse(project.id, apiKey, {
-      value: valueForUpsert,
+    const result = await upsertSavedApiResponse(api, {
+      value: savedRowRef.current.value,
       label: resourceTitle.trim() || apiKey,
       description: description.trim(),
       editorType,
       configuration: parsedConfig.canonical,
       queryParams: parsedQueryParams.value,
-      expectedUpdatedAt: isNewState ? undefined : selectedResponse?.updatedAt,
+      expectedUpdatedAt: savedRowRef.current.updatedAt,
     });
     if (!result.ok) {
       showNotice(formatSaveApiResponseUserError(result.error));
       return { ok: false };
     }
+    savedRowRef.current = { value: result.value, updatedAt: getApiResponseItem(api, result.value)?.updatedAt };
     setConfiguration(parsedConfig.canonical);
     setSavedEditorSnapshot(JSON.stringify({
       resourceTitle,
@@ -397,25 +389,24 @@ export default function ApiJsonPage() {
       queryConditions: queryConditions.map(({ key, value }) => ({ key, value })),
       responseType: editorType,
     }));
-    markRegisteredApiJsonResponse(apiKey);
-    return { ok: true, apiKey, responseValue: result.value, editorType, canonical: parsedConfig.canonical };
+    return { ok: true, responseValue: result.value };
   };
 
-  const saveResponse = async () => {
+  const saveResponse = async (): Promise<void> => {
     if (responseOperationRef.current) return;
     responseOperationRef.current = true;
     setResponseOperation("saving");
     try {
       const saved = await saveResponseDraft();
       if (!saved.ok) return;
-      showNotice("저장이 완료되었습니다.", saved.apiKey);
+      showNotice("저장이 완료되었습니다.", detailHref);
     } finally {
       responseOperationRef.current = false;
       setResponseOperation("idle");
     }
   };
 
-  const useAsResponse = async () => {
+  const applyAsResponse = async (): Promise<void> => {
     if (responseOperationRef.current) return;
     responseOperationRef.current = true;
     setResponseOperation("saving");
@@ -424,29 +415,13 @@ export default function ApiJsonPage() {
       if (!saved.ok) return;
 
       setResponseOperation("applying");
-      const endpoint = getApiEndpointByName(saved.apiKey);
-      const tran = endpoint?.tran?.trim();
-      const applied = await persistMockActiveApiResponse(
-        saved.apiKey,
-        { responseValue: saved.responseValue, editorType: saved.editorType },
-        {
-          alsoKeys: tran && tran !== saved.apiKey ? [tran] : [],
-          servingFolderName: getProjectForApiName(saved.apiKey)?.folderName ?? null,
-        },
-      );
+      const applied = await persistMockActiveApiResponse(api, saved.responseValue);
       if (!applied.ok) {
         showNotice(`응답은 저장했지만 사용 설정을 적용하지 못했습니다.\n\n${applied.error}`);
         return;
       }
-      setStoredActiveApiResponse(saved.apiKey, {
-        apiName: saved.apiKey,
-        responseValue: saved.responseValue,
-        type: saved.editorType,
-        title: resourceTitle || saved.apiKey,
-        description: description || "사용중",
-        configuration: saved.canonical,
-      });
-      navigateApp(`/api/${encodeURIComponent(saved.apiKey)}`);
+      setStoredActiveApiResponse(api, saved.responseValue);
+      navigateApp(detailHref);
     } finally {
       responseOperationRef.current = false;
       setResponseOperation("idle");
@@ -474,25 +449,14 @@ export default function ApiJsonPage() {
           action?.();
         }}
       />
-      <Navigation
-        activeProjectSlug={jsonNavActiveProjectSlug}
-        currentApiName={sourceApiName || null}
-        jsonEditorApiName={sourceApiName || null}
-        onNewProject={() => navigateApp("/")}
-      />
+      <Navigation activeProjectSlug={getProjectRouteSlug(project)} api={api} editingResponses />
 
       <div id="app-main" className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[#F6F8FB]">
         <header className="border-border-enabled bg-background-white shrink-0 border-b px-6 py-5">
           <div className="mx-auto flex w-full max-w-[1600px] flex-col gap-3">
             <button
               type="button"
-              onClick={() => {
-                requestLeaveEditor(() => {
-                  const key = sourceApiName.trim();
-                  if (key) navigateApp(`/api/${encodeURIComponent(key)}`);
-                  else window.history.back();
-                });
-              }}
+              onClick={() => requestLeaveEditor(() => navigateApp(detailHref))}
               className="typo-caption-1 text-label-assistant hover:text-label-normal w-fit cursor-pointer text-left transition-colors"
             >
               API 상세 &gt; 응답 편집
@@ -638,14 +602,14 @@ export default function ApiJsonPage() {
                 variant
                 width={88}
                 disabled={responseOperation !== "idle"}
-                onClick={() => requestLeaveEditor(() => sourceApiName ? navigateApp(`/api/${encodeURIComponent(sourceApiName)}`) : window.history.back())}
+                onClick={() => requestLeaveEditor(() => navigateApp(detailHref))}
               >
                 취소
               </Btn>
               <Btn category="secondary" variant width={88} disabled={responseOperation !== "idle"} onClick={() => void saveResponse()}>
                 {responseOperation === "saving" ? "저장 중" : "저장"}
               </Btn>
-              <Btn category="primary" width={190} disabled={responseOperation !== "idle"} onClick={() => void useAsResponse()}>
+              <Btn category="primary" width={190} disabled={responseOperation !== "idle"} onClick={() => void applyAsResponse()}>
                 {responseOperation === "saving" ? "저장 중" : responseOperation === "applying" ? "적용 중" : "저장하고 응답으로 사용"}
               </Btn>
             </div>

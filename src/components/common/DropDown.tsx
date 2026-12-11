@@ -73,7 +73,7 @@ export default function DropDown({ labelPosition = "vertical", category = "defau
       )}
 
       <div
-        className="relative"
+        className={`relative ${dropDownOpen ? "z-40" : "z-0"}`}
         tabIndex={0}
         ref={dropDownOptionRef}
         style={{ width: dropDownWidth }}

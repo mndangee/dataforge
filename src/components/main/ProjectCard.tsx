@@ -31,7 +31,6 @@ export interface IProjectCardProps {
   selected?: boolean;
   onSelectionChange?: (projectId: string, selected: boolean) => void;
   apiCount?: number;
-  active?: boolean;
 }
 
 export default function ProjectCard(props: IProjectCardProps) {
@@ -63,7 +62,7 @@ export default function ProjectCard(props: IProjectCardProps) {
         tabIndex={0}
         aria-label={selectionMode ? `${project.name} 더미 폴더 ${selected ? "선택 해제" : "선택"}` : `${project.name} 더미 폴더 열기`}
         aria-pressed={selectionMode ? selected : undefined}
-        className={`bg-background-white relative grid min-h-[76px] w-full min-w-0 cursor-pointer grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 border-b border-gray-100 px-4 py-3 transition-colors last:border-b-0 hover:bg-gray-50 sm:grid-cols-[auto_minmax(0,1fr)_90px_130px_92px_auto] sm:px-5 ${selected ? "bg-blue-50 ring-1 ring-inset ring-[#3478F6]" : ""}`}
+        className={`bg-background-white relative grid min-h-[76px] w-full min-w-0 cursor-pointer grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 border-b border-gray-100 px-4 py-3 transition-colors last:border-b-0 hover:bg-gray-50 sm:grid-cols-[auto_minmax(0,1fr)_90px_130px_auto] sm:px-5 ${selected ? "bg-blue-50 ring-1 ring-inset ring-[#3478F6]" : ""}`}
         onClick={openOrSelectProject}
         onKeyDown={(event) => {
           if (event.currentTarget === event.target && (event.key === "Enter" || event.key === " ")) {
@@ -113,10 +112,6 @@ export default function ProjectCard(props: IProjectCardProps) {
         </div>
         <div className="typo-caption-1 text-label-assistant pointer-events-none col-start-2 sm:col-start-auto">API {props.apiCount ?? 0}개</div>
         <div className="typo-caption-1 text-label-assistant pointer-events-none col-start-2 truncate sm:col-start-auto">{formatProjectUpdatedLabel(project.updatedAt)}</div>
-        <div className="pointer-events-none col-start-2 sm:col-start-auto">
-          {props.active ? <span className="typo-caption-1 inline-flex items-center gap-1.5 font-semibold text-emerald-700"><span className="h-2 w-2 rounded-full bg-emerald-500" />연결 중</span> : <span className="typo-caption-1 text-label-assistant">—</span>}
-        </div>
-
         {!selectionMode ? <div className="relative z-10 col-start-3 row-start-1 flex items-center sm:col-start-auto sm:row-start-auto">
           <button
             type="button"

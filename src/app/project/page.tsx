@@ -78,10 +78,77 @@ export default function ProjectPage({ projectSlug }: ProjectPageProps) {
     };
   }, [moreMenuOpen]);
 
+  const projectId = project?.id ?? "";
+  const endpoints = useMemo(() => (projectId ? getEndpointsForProject(projectId) : []), [projectId, listTick]);
+  const filteredEndpoints = useMemo(() => {
+    const q = apiSearchQuery.trim().toLowerCase();
+    if (!q) return endpoints;
+    return endpoints.filter((e) => {
+      const name = (e.name ?? "").toLowerCase();
+      const tran = (e.tran ?? "").toLowerCase();
+      const description = (e.description ?? "").toLowerCase();
+      const responseText = getSavedApiResponsesForProjectApi(projectId, e.name)
+        .map((response) => [response.label, response.description, ...Object.entries(response.queryParams ?? {}).flat()].join(" "))
+        .join(" ")
+        .toLowerCase();
+      return name.includes(q) || tran.includes(q) || description.includes(q) || responseText.includes(q);
+    });
+  }, [endpoints, apiSearchQuery, projectId, listTick]);
+  const currentProjectSlug = project ? (projectSlug ?? getProjectRouteSlug(project)) : "";
+
+  const handleReanalyzeMetadata = useCallback(async (chooseNewSources = false) => {
+    if (!projectId || metadataAnalyzing) return;
+    setMetadataAnalyzing(true);
+    try {
+      const result = await reanalyzeProjectApiMetadata(projectId, { chooseNewSources });
+      if (!result.ok) {
+        if (result.error === "cancelled") return;
+        const message = result.error === "no-interface-data"
+          ? "선택한 파일에서 tranId와 desc 정보를 찾지 못했습니다."
+          : result.error === "read-failed"
+            ? "모듈 파일을 읽지 못했습니다. 파일 위치와 권한을 확인해 주세요."
+            : `API 정보를 다시 분석하지 못했습니다. (${result.error})`;
+        setImportNotice({ open: true, message });
+        return;
+      }
+      bumpList();
+      const skipped = result.skipped.length > 0 ? `\n변경하지 못한 항목 ${result.skipped.length}개` : "";
+      setImportNotice({
+        open: true,
+        message: result.updated > 0
+          ? `API 정보 ${result.updated}개를 다시 연결했습니다.${skipped}`
+          : "새로 연결할 API 정보가 없습니다. 현재 데이터가 이미 최신이거나 일치하는 tranId가 없습니다.",
+      });
+    } finally {
+      setMetadataAnalyzing(false);
+    }
+  }, [projectId, metadataAnalyzing, bumpList]);
+
+  const handleClearMetadataSources = useCallback(async () => {
+    if (!projectId || metadataAnalyzing) return;
+    setMetadataAnalyzing(true);
+    try {
+      const result = await clearProjectApiMetadataSources(projectId);
+      setMetadataResetConfirmOpen(false);
+      if (!result.ok) {
+        setImportNotice({ open: true, message: `API 정보 파일 연결을 해제하지 못했습니다. (${result.error})` });
+        return;
+      }
+      setImportNotice({
+        open: true,
+        message: result.cleared
+          ? "API 정보 파일 연결을 해제했습니다.\n등록된 API와 더미 응답은 그대로 유지됩니다."
+          : "현재 연결된 API 정보 파일이 없습니다.",
+      });
+    } finally {
+      setMetadataAnalyzing(false);
+    }
+  }, [projectId, metadataAnalyzing]);
+
   if (!project) {
     return (
       <div className="flex h-full min-h-0 w-full min-w-0 overflow-x-hidden">
-        <Navigation activeProjectSlug={null} onNewProject={() => navigateApp("/")} />
+        <Navigation activeProjectSlug={null} />
         <div id="app-main" className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden">
           <div className="border-border-enabled bg-background-white border-b">
             <div className="mx-auto w-full max-w-[1600px] px-6 pt-6">
@@ -104,74 +171,6 @@ export default function ProjectPage({ projectSlug }: ProjectPageProps) {
       </div>
     );
   }
-
-  const endpoints = useMemo(() => getEndpointsForProject(project.id), [project.id, listTick]);
-  const filteredEndpoints = useMemo(() => {
-    const q = apiSearchQuery.trim().toLowerCase();
-    if (!q) return endpoints;
-    return endpoints.filter((e) => {
-      const name = (e.name ?? "").toLowerCase();
-      const tran = (e.tran ?? "").toLowerCase();
-      const description = (e.description ?? "").toLowerCase();
-      const responseText = getSavedApiResponsesForProjectApi(project.id, e.name)
-        .map((response) =>
-          [response.label, response.description, ...Object.entries(response.queryParams ?? {}).flat()].join(" "),
-        )
-        .join(" ")
-        .toLowerCase();
-      return name.includes(q) || tran.includes(q) || description.includes(q) || responseText.includes(q);
-    });
-  }, [endpoints, apiSearchQuery, project.id, listTick]);
-  const currentProjectSlug = projectSlug ?? getProjectRouteSlug(project);
-
-  const handleReanalyzeMetadata = useCallback(async (chooseNewSources = false) => {
-    if (metadataAnalyzing) return;
-    setMetadataAnalyzing(true);
-    try {
-      const result = await reanalyzeProjectApiMetadata(project.id, { chooseNewSources });
-      if (!result.ok) {
-        if (result.error === "cancelled") return;
-        const message = result.error === "no-interface-data"
-          ? "선택한 파일에서 tranId와 desc 정보를 찾지 못했습니다."
-          : result.error === "read-failed"
-            ? "모듈 파일을 읽지 못했습니다. 파일 위치와 권한을 확인해 주세요."
-            : `API 정보를 다시 분석하지 못했습니다. (${result.error})`;
-        setImportNotice({ open: true, message });
-        return;
-      }
-      bumpList();
-      const skipped = result.skipped.length > 0 ? `\n변경하지 못한 항목 ${result.skipped.length}개` : "";
-      setImportNotice({
-        open: true,
-        message: result.updated > 0
-          ? `API 정보 ${result.updated}개를 다시 연결했습니다.${skipped}`
-          : "새로 연결할 API 정보가 없습니다. 현재 데이터가 이미 최신이거나 일치하는 tranId가 없습니다.",
-      });
-    } finally {
-      setMetadataAnalyzing(false);
-    }
-  }, [project.id, metadataAnalyzing, bumpList]);
-
-  const handleClearMetadataSources = useCallback(async () => {
-    if (metadataAnalyzing) return;
-    setMetadataAnalyzing(true);
-    try {
-      const result = await clearProjectApiMetadataSources(project.id);
-      setMetadataResetConfirmOpen(false);
-      if (!result.ok) {
-        setImportNotice({ open: true, message: `API 정보 파일 연결을 해제하지 못했습니다. (${result.error})` });
-        return;
-      }
-      setImportNotice({
-        open: true,
-        message: result.cleared
-          ? "API 정보 파일 연결을 해제했습니다.\n등록된 API와 더미 응답은 그대로 유지됩니다."
-          : "현재 연결된 API 정보 파일이 없습니다.",
-      });
-    } finally {
-      setMetadataAnalyzing(false);
-    }
-  }, [project.id, metadataAnalyzing]);
 
   return (
     <div className="flex h-full min-h-0 w-full min-w-0 overflow-x-hidden">
@@ -201,7 +200,7 @@ export default function ProjectPage({ projectSlug }: ProjectPageProps) {
         onRegistered={bumpList}
         initialEndpoint={editingEndpoint}
       />
-      <Navigation activeProjectSlug={currentProjectSlug} onNewProject={() => navigateApp("/")} />
+      <Navigation activeProjectSlug={currentProjectSlug} />
       <div id="app-main" className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden">
         <div className="border-border-enabled bg-background-white shrink-0 border-b">
           <div className="mx-auto w-full max-w-[1600px] px-6 pt-6">

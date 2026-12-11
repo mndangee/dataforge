@@ -32,7 +32,7 @@ export function DropDownOption({ props, children, category, dropDownOpen }: IDro
       className={`
         ${dropDownOptionCategory[category]} 
         ${!dropDownOpen && "hidden"} 
-        absolute z-10 mt-2 w-full overflow-y-auto rounded-3 border-1 border-neutral-100 bg-background-white drop-shadow-[4px_4px_20px_rgba(40,42,50,0.08)]
+        absolute z-50 mt-2 w-full overflow-y-auto rounded-3 border-1 border-neutral-100 bg-background-white drop-shadow-[4px_4px_20px_rgba(40,42,50,0.08)]
       `}
     >
       {children}

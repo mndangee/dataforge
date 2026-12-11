@@ -15,10 +15,8 @@ import { deleteProject, formatDeleteProjectUserError, getEndpointsForProject } f
 import type { Project } from "@/types";
 
 interface IProjectListProps {
-  folderId: string;
   projects: Project[];
   onProjectsChange?: () => void;
-  activeFolderName?: string | null;
 }
 
 export default function ProjectsList(props: IProjectListProps) {
@@ -98,7 +96,6 @@ export default function ProjectsList(props: IProjectListProps) {
                 key={project.id}
                 project={project}
                 apiCount={getEndpointsForProject(project.id).length}
-                active={Boolean(props.activeFolderName && project.folderName === props.activeFolderName)}
                 setIsLoading={setIsLoading}
                 onProjectsChange={props.onProjectsChange}
                 selectionMode={selectionMode}
@@ -126,9 +123,7 @@ export default function ProjectsList(props: IProjectListProps) {
           <NoticeModal isOpen={Boolean(deleteNotice)} message={deleteNotice} onClose={() => setDeleteNotice("")} />
         </>
       ) : (
-        <>
-          <NoProject text={""} buttonText={""} />
-        </>
+        <NoProject />
       )}
     </div>
   );

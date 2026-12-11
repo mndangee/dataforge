@@ -22,7 +22,7 @@ export function spawnExitDetailAndHint(stderrTail: string, stderrLastLine: strin
         ? ` 원인: 포트 ${port}가 이미 사용 중입니다 (EADDRINUSE).`
         : ` 원인: 포트가 이미 사용 중입니다 (EADDRINUSE).`,
       hint:
-        " 힌트: 터미널에서 이미 `dummy.server.js`를 띄웠거나, 이전 node 프로세스가 남아 있을 수 있습니다. 해당 터미널에서 종료하거나 `lsof -nP -iTCP:7777 -sTCP:LISTEN` 후 프로세스를 끄세요. DataForge만 쓸 때는 수동 서버를 끈 뒤 게이트웨이를 켜 보세요.",
+        " 힌트: 터미널에서 이미 `dummy.server.js`를 띄웠거나, 이전 node 프로세스가 남아 있을 수 있습니다. 해당 터미널에서 종료하거나 `lsof -nP -iTCP:7777 -sTCP:LISTEN` 후 프로세스를 끄세요. DummyBridge만 쓸 때는 수동 서버를 끈 뒤 게이트웨이를 켜 보세요.",
     };
   }
   const reason = stderrLastLine || stdoutLastLine;

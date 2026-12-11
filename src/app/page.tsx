@@ -9,7 +9,6 @@ import { ImportProjectResultModal, NoticeModal } from "@/components/common/modal
 import Modal from "@/components/common/Modal";
 import ProjectsList from "@/components/main/ProjectList";
 import ProjectTab, { type ProjectTabValue } from "@/components/main/ProjectTab";
-import HistoryList from "@/components/main/HistoryList";
 import ProxyServerSettingsCard from "@/components/main/ProxyServerSettingsCard";
 import DataSettingsCard from "@/components/main/DataSettingsCard";
 import Btn from "@/components/common/Btn";
@@ -27,7 +26,6 @@ import {
   hydrateProjects,
   PROJECTS_CHANGED_EVENT,
   readHomeProjectTabFromUrl,
-  requestOpenCreateProjectModal,
   subscribeSharedProjectImportProgress,
   type ProjectImportProgress,
   type ProjectImportSummary,
@@ -50,7 +48,6 @@ export default function HomePage() {
   const [dataSettingsBusy, setDataSettingsBusy] = useState(false);
   const [startupRecoveryMessage, setStartupRecoveryMessage] = useState("");
   const [proxyConnectionState, setProxyConnectionState] = useState<HomeProxyConnectionState>("disconnected");
-  const [servingFolderName, setServingFolderName] = useState<string | null>(null);
   const [importBusy, setImportBusy] = useState(false);
   const [importProgress, setImportProgress] = useState<ProjectImportProgress | null>(null);
   const importBusyRef = useRef(false);
@@ -58,7 +55,6 @@ export default function HomePage() {
   const refreshProxyConnectionState = useCallback(async () => {
     const [config, status] = await Promise.all([getAppProxyConfig(), getMockProxyStatus()]);
     const configured = Boolean(config.proxyServer.enabled && config.interceptGateway?.enabled);
-    setServingFolderName(config.proxyServer.servingFolderName ?? null);
     if (!configured) {
       setProxyConnectionState("disconnected");
       return;
@@ -259,7 +255,7 @@ export default function HomePage() {
       </Modal>
 
       <div className="flex h-full min-h-0 flex-col overflow-hidden">
-        <Header variant="main" title="더미 폴더 관리" onImportProject={requestProjectImport} importBusy={importBusy} onCreateProject={requestOpenCreateProjectModal} />
+        <Header variant="main" title="더미 폴더 관리" onImportProject={requestProjectImport} importBusy={importBusy} />
 
         <div className="min-h-0 flex-1 overflow-y-auto">
           <div className="mx-auto w-full max-w-[1600px] px-6">
@@ -290,10 +286,7 @@ export default function HomePage() {
                   </Btn>
                 </div>
               </div>
-              <div className="">
-                <ProjectsList folderId="id" projects={visibleProjects} activeFolderName={servingFolderName} onProjectsChange={refreshProjects} />
-                <HistoryList limit={8} />
-              </div>
+              {projectsHydrated && <ProjectsList projects={visibleProjects} onProjectsChange={refreshProjects} />}
             </div>
           </div>
         </div>

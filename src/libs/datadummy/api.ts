@@ -1,4 +1,6 @@
-import { getSavedApiResponsesForApi } from "@/libs/projects/store";
+import { getSavedApiResponsesForProjectApi } from "@/libs/projects/store";
+import type { ProjectApi } from "@/libs/projects/api-identity";
+import { resolveProjectApi } from "@/libs/projects/api-route";
 import type { SavedApiResponseRow } from "@/libs/projects/store";
 
 export type ApiResponseKind = "local" | "test" | "error";
@@ -114,8 +116,8 @@ function savedRowToApiItem(row: SavedApiResponseRow): ApiResponseItem {
   };
 }
 
-export function getApiResponseGroups(apiName: string): ApiResponseGroups {
-  const saved = getSavedApiResponsesForApi(apiName).map(savedRowToApiItem);
+export function getApiResponseGroups({ project, endpoint }: ProjectApi): ApiResponseGroups {
+  const saved = getSavedApiResponsesForProjectApi(project.id, endpoint.name).map(savedRowToApiItem);
   return {
     localResponses: saved.filter((s) => s.type === "local"),
     testResponses: saved.filter((s) => s.type === "test"),
@@ -123,127 +125,52 @@ export function getApiResponseGroups(apiName: string): ApiResponseGroups {
   };
 }
 
-export function getApiResponseItem(apiName: string, value: string | null): ApiResponseItem | null {
-  if (!value) return null;
-
-  const groups = getApiResponseGroups(apiName);
-  const items = [...groups.localResponses, ...groups.testResponses, ...groups.errorResponses];
-
-  return items.find((item) => item.value === value) ?? null;
+export function getApiResponseItem({ project, endpoint }: ProjectApi, value: string | null): ApiResponseItem | null {
+  const row = getSavedApiResponsesForProjectApi(project.id, endpoint.name).find((item) => item.value === value);
+  return row ? savedRowToApiItem(row) : null;
 }
 
-export function getDefaultActiveApiResponse(apiName: string): ActiveApiResponseState {
-  const groups = getApiResponseGroups(apiName);
-  const fallback = groups.localResponses[0] ?? groups.testResponses[0] ?? groups.errorResponses[0];
-  const t: "default" | "test" | "error" =
-    fallback?.type === "test" ? "test" : fallback?.type === "error" ? "error" : "default";
+function activeResponseKey({ project, endpoint }: ProjectApi): string {
+  return `active-api-response:v2:${JSON.stringify([project.id, endpoint.id])}`;
+}
 
+export function getStoredActiveApiResponse(api: ProjectApi, configuredValue?: string): ActiveApiResponseState {
+  const name = api.endpoint.name;
+  const rows = getSavedApiResponsesForProjectApi(api.project.id, name);
+  let selected: string | null = null;
+  if (typeof window !== "undefined") {
+    try {
+      selected = window.localStorage.getItem(activeResponseKey(api));
+      if (selected === null) {
+        const legacy = window.localStorage.getItem(`active-api-response:${name}`);
+        if (legacy && resolveProjectApi({ apiName: name })?.project.id === api.project.id) {
+          selected = (JSON.parse(legacy) as ActiveApiResponseState).responseValue;
+        }
+      }
+    } catch {
+      // 손상된 선택 값은 폴더에 저장된 첫 응답으로 복구한다.
+    }
+  }
+  const row =
+    rows.find((item) => item.value === (configuredValue ?? selected)) ??
+    rows.find((item) => item.editorType === "default") ??
+    rows.find((item) => item.editorType === "test") ??
+    rows[0];
   return {
-    apiName,
-    responseValue: fallback?.value ?? null,
-    type: t,
-    title: fallback?.label ?? apiName,
-    description: fallback?.description ?? "",
-    configuration: fallback?.configuration ?? "",
+    apiName: name,
+    responseValue: row?.value ?? null,
+    type: row?.editorType ?? "default",
+    title: row?.label ?? name,
+    description: row?.description ?? "",
+    configuration: row?.configuration ?? "",
   };
 }
 
-function getActiveApiResponseStorageKey(apiName: string) {
-  return `active-api-response:${apiName}`;
+export function setStoredActiveApiResponse(api: ProjectApi, responseValue: string): void {
+  window.localStorage.setItem(activeResponseKey(api), responseValue);
 }
 
-export function getStoredActiveApiResponse(apiName: string): ActiveApiResponseState {
-  const fallback = getDefaultActiveApiResponse(apiName);
-
-  if (typeof window === "undefined") return fallback;
-
-  try {
-    const storedValue = window.localStorage.getItem(getActiveApiResponseStorageKey(apiName));
-    if (!storedValue) return fallback;
-
-    const parsed = JSON.parse(storedValue) as ActiveApiResponseState;
-    return { ...fallback, ...parsed, apiName };
-  } catch {
-    return fallback;
-  }
-}
-
-export function setStoredActiveApiResponse(apiName: string, value: ActiveApiResponseState) {
-  if (typeof window === "undefined") return;
-  window.localStorage.setItem(getActiveApiResponseStorageKey(apiName), JSON.stringify(value));
-}
-
-/** 디스크/브라우저에 저장된 응답 행만 삭제 가능 (내장 템플릿 제외) */
-export function isPersistedSavedResponseItem(apiName: string, responseValue: string): boolean {
-  const v = responseValue.trim();
-  if (!v) return false;
-  return getSavedApiResponsesForApi(apiName).some((r) => r.value === v);
-}
-
-export function clearStoredActiveApiResponseIfMatches(apiName: string, responseValue: string): void {
-  if (typeof window === "undefined") return;
-  const key = getActiveApiResponseStorageKey(apiName);
-  try {
-    const storedValue = window.localStorage.getItem(key);
-    if (!storedValue) return;
-    const parsed = JSON.parse(storedValue) as ActiveApiResponseState;
-    if (parsed.responseValue === responseValue) {
-      window.localStorage.removeItem(key);
-    }
-  } catch {
-    /* ignore */
-  }
-}
-
-/** LNB 등에서 API를 눌렀을 때 열 JSON 편집 URL (저장된 활성 응답 우선, 없으면 로컬 첫 응답) */
-export function getJsonEditorEntryHref(apiName: string): string {
-  const active = getStoredActiveApiResponse(apiName);
-  if (active.responseValue) {
-    return `/api/json?state=edit&apiName=${encodeURIComponent(apiName)}&type=${encodeURIComponent(active.type)}&responseValue=${encodeURIComponent(active.responseValue)}`;
-  }
-  const { localResponses } = getApiResponseGroups(apiName);
-  const first = localResponses[0];
-  if (!first) {
-    return `/api/json?state=edit&apiName=${encodeURIComponent(apiName)}&type=default`;
-  }
-  const typeParam = first.type === "local" ? "default" : first.type;
-  return `/api/json?state=edit&apiName=${encodeURIComponent(apiName)}&type=${typeParam}&responseValue=${encodeURIComponent(first.value)}`;
-}
-
-/** API 상세에서 라디오로 선택한 `value`에 맞는 JSON 편집 URL — 목록에 없으면 신규 추가 */
-export function getJsonEditorHrefForSelectedValue(apiName: string, responseValue: string | null | undefined): string {
-  const name = apiName.trim();
-  if (!name) return `/api/json?state=new&apiName=&type=default`;
-  const key = (responseValue ?? "").trim();
-  if (!key) {
-    return `/api/json?state=new&apiName=${encodeURIComponent(name)}&type=default`;
-  }
-  const groups = getApiResponseGroups(name);
-  const all = [...groups.localResponses, ...groups.testResponses, ...groups.errorResponses];
-  const item = all.find((i) => i.value === key);
-  if (!item) {
-    return `/api/json?state=new&apiName=${encodeURIComponent(name)}&type=default`;
-  }
-  const typeParam = item.type === "local" ? "default" : item.type === "test" ? "test" : "error";
-  return `/api/json?state=edit&apiName=${encodeURIComponent(name)}&type=${typeParam}&responseValue=${encodeURIComponent(key)}`;
-}
-
-const REGISTERED_JSON_KEY_PREFIX = "proxy-api-json-registered:";
-
-/** 디스크/브라우저에 저장된 응답이 있을 때만 (내장 더미/템플릿 없음) */
-export function hasRegisteredApiJsonResponse(apiName: string): boolean {
-  if (typeof window === "undefined" || !apiName.trim()) return false;
-  return getSavedApiResponsesForApi(apiName).length > 0;
-}
-
-export function markRegisteredApiJsonResponse(apiName: string): void {
-  if (typeof window === "undefined" || !apiName.trim()) return;
-  window.localStorage.setItem(`${REGISTERED_JSON_KEY_PREFIX}${apiName.trim()}`, "1");
-}
-
-/** 저장된 응답이 하나도 없으면 등록 플래그 제거 (삭제 후 빈 화면 분기) */
-export function clearRegisteredApiJsonFlagIfNoSavedResponses(apiName: string): void {
-  if (typeof window === "undefined" || !apiName.trim()) return;
-  if (getSavedApiResponsesForApi(apiName).length > 0) return;
-  window.localStorage.removeItem(`${REGISTERED_JSON_KEY_PREFIX}${apiName.trim()}`);
+export function clearStoredActiveApiResponseIfMatches(api: ProjectApi, responseValue: string): void {
+  const key = activeResponseKey(api);
+  if (window.localStorage.getItem(key) === responseValue) window.localStorage.removeItem(key);
 }

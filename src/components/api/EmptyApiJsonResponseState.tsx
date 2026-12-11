@@ -10,14 +10,13 @@ import Btn from "@/components/common/Btn";
 import { navigateApp } from "@/libs/app-navigation";
 
 export interface EmptyApiJsonResponseStateProps {
-  apiName: string;
+  href: string;
 }
 
 /**
  * 응답 JSON이 없을 때 — {@link ApiResponseSection}과 동일한 래퍼·상태 카드·하단 흰 카드 형태
  */
-export default function EmptyApiJsonResponseState({ apiName }: EmptyApiJsonResponseStateProps) {
-  const href = `/api/json?state=new&apiName=${encodeURIComponent(apiName)}&type=default`;
+export default function EmptyApiJsonResponseState({ href }: EmptyApiJsonResponseStateProps) {
 
   return (
     <div className="mx-auto w-full max-w-[1600px] space-y-5">

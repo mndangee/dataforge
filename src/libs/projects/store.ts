@@ -1,12 +1,7 @@
-import type {
-  ApiEndpoint,
-  AppProxyConfig,
-  AppProxyInterceptGatewayConfig,
-  LinkedClientEntry,
-  MockActiveApiResponseRef,
-  MockProfileType,
-  Project,
-} from "@/types";
+import { applyMockSelectionChange, coerceResponseValues, forgetMockFolder, type MockSelectionChange } from "./mock-selection";
+import { legacyApiId, type ApiIdentity, type ProjectApi } from "./api-identity";
+import type { ProxyRequestRecord } from "@/types/proxy-request";
+import type { ApiEndpoint, AppProxyConfig, AppProxyInterceptGatewayConfig, LinkedClientEntry, MockActiveApiResponseRef, MockProfileType, Project } from "@/types";
 
 import { getAppSearchParams } from "@/libs/app-navigation";
 import { buildTransactionMetadataLookup, findMetadataForApi, parseApiMetadataEntries } from "@/libs/api-metadata/interfaceMetadata";
@@ -144,6 +139,7 @@ function defaultAppProxyConfig(): AppProxyConfig {
     mockTranAliases: {},
     mockApiLatencyMs: {},
     mockActiveApiResponses: {},
+    mockResponseValuesByApi: {},
     mockTranFolderSelections: {},
   };
 }
@@ -311,6 +307,7 @@ function readBrowserAppProxyConfig(): AppProxyConfig {
       mockTranAliases,
       mockApiLatencyMs,
       mockActiveApiResponses,
+      mockResponseValuesByApi: coerceResponseValues(o.mockResponseValuesByApi),
       mockTranFolderSelections,
     };
   } catch {
@@ -420,8 +417,9 @@ interface ProjectsDiskApi {
       queryParams?: Record<string, string>;
       expectedUpdatedAt?: string;
     },
+    target?: ApiIdentity,
   ) => Promise<unknown>;
-  deleteApiResponse: (folderName: string, apiName: string, responseValue: string) => Promise<unknown>;
+  deleteApiResponse: (folderName: string, apiName: string, responseValue: string, target?: ApiIdentity) => Promise<unknown>;
   getAppProxyConfig: () => Promise<unknown>;
   pickServerDirectory: () => Promise<unknown>;
   detectServerCommand: (workdir: string) => Promise<unknown>;
@@ -457,6 +455,7 @@ interface ProjectsDiskApi {
     mockApiLatencyMs?: Record<string, number> | null;
     mockActiveApiResponses?: Record<string, MockActiveApiResponseRef> | null;
     mockTranFolderSelections?: Record<string, string> | null;
+    mockSelection?: MockSelectionChange;
   }) => Promise<{ ok: true; config: AppProxyConfig } | { ok: false; error: string }>;
   resetProxySettings: () => Promise<unknown>;
   resetAllUserData: () => Promise<unknown>;
@@ -526,8 +525,8 @@ function getProjectsApi(): ProjectsDiskApi | null {
     clearApiMetadataSources: (folderName) => ipc.invoke("project-fs:clearApiMetadataSources", folderName),
     deleteApi: (folderName, apiId) => ipc.invoke("project-fs:deleteApi", folderName, apiId),
     getResponsesStore: (folderName) => ipc.invoke("project-fs:getResponsesStore", folderName),
-    upsertApiResponse: (folderName, apiName, payload) => ipc.invoke("project-fs:upsertApiResponse", folderName, apiName, payload),
-    deleteApiResponse: (folderName, apiName, responseValue) => ipc.invoke("project-fs:deleteApiResponse", folderName, apiName, responseValue),
+    upsertApiResponse: (folderName, apiName, payload, target) => ipc.invoke("project-fs:upsertApiResponse", folderName, apiName, payload, target),
+    deleteApiResponse: (folderName, apiName, responseValue, target) => ipc.invoke("project-fs:deleteApiResponse", folderName, apiName, responseValue, target),
     getAppProxyConfig: () => ipc.invoke("project-fs:getAppProxyConfig"),
     pickServerDirectory: () => ipc.invoke("project-fs:pickServerDirectory"),
     detectServerCommand: (workdir) => ipc.invoke("project-fs:detectServerCommand", workdir),
@@ -628,8 +627,6 @@ function pickDiskRowString(o: Record<string, unknown>, keys: string[]): string {
 function coerceDiskApiRow(item: unknown): DiskApiRow | null {
   if (!item || typeof item !== "object") return null;
   const o = item as Record<string, unknown>;
-  let id = typeof o.id === "string" ? o.id.trim() : "";
-  if (!id) id = newDiskApiRowId();
 
   let methodRaw = typeof o.method === "string" ? o.method.trim().toUpperCase() : "";
   if (!methodRaw || !BROWSER_API_HTTP_METHODS.has(methodRaw)) methodRaw = "POST";
@@ -643,6 +640,7 @@ function coerceDiskApiRow(item: unknown): DiskApiRow | null {
     else name = methodRaw;
   }
   if (!name.trim()) return null;
+  const id = typeof o.id === "string" && o.id.trim() ? o.id.trim() : legacyApiId(methodRaw, tran, name);
 
   const createdAt = typeof o.createdAt === "string" && o.createdAt.trim() ? o.createdAt.trim() : new Date().toISOString();
   const updatedAt = typeof o.updatedAt === "string" && o.updatedAt.trim() ? o.updatedAt.trim() : createdAt;
@@ -698,43 +696,6 @@ export function sortApiEndpointsByModifiedAt(endpoints: ApiEndpoint[], order: "a
     const cmp = compareEndpointsByModifiedAt(a, b);
     return order === "asc" ? cmp : -cmp;
   });
-}
-
-/** Selected API metadata and saved responses for JSON export. */
-export interface ApiEndpointsExportBundle {
-  version: 1;
-  format: "dataforge-api-bundle";
-  exportedAt: string;
-  projectId: string;
-  projectName: string;
-  items: {
-    method: string;
-    tran: string;
-    description: string;
-    name: string;
-    createdAt?: string;
-    updatedAt?: string;
-    responses: SavedApiResponseRow[];
-  }[];
-}
-
-export function buildApiEndpointsExportBundle(project: Pick<Project, "id" | "name">, endpoints: ApiEndpoint[]): ApiEndpointsExportBundle {
-  return {
-    version: 1,
-    format: "dataforge-api-bundle",
-    exportedAt: new Date().toISOString(),
-    projectId: project.id,
-    projectName: project.name,
-    items: endpoints.map((e) => ({
-      method: e.method,
-      tran: e.tran,
-      description: e.description,
-      name: e.name,
-      createdAt: e.createdAt,
-      updatedAt: e.updatedAt ?? e.lastModified,
-      responses: getSavedApiResponsesForApi(e.name),
-    })),
-  };
 }
 
 function readAllBrowserApisMap(): Record<string, DiskApiRow[]> {
@@ -904,83 +865,11 @@ export function notifySavedApiResponsesChanged() {
   window.dispatchEvent(new CustomEvent(PROJECT_API_RESPONSES_CHANGED_EVENT));
 }
 
-/** `apiName`(API 표시 이름) 기준 저장된 응답 JSON 목록 — UI 목록 병합용 */
-export function getSavedApiResponsesForApi(apiName: string): SavedApiResponseRow[] {
-  const key = apiName.trim();
-  if (!key) return [];
-  const project = getProjectForApiName(key);
-  if (!project) return [];
-  return savedResponsesCache[project.id]?.[key] ?? [];
-}
-
 /** 프로젝트가 이미 정해진 목록 화면에서 API 이름 중복 없이 응답을 조회합니다. */
 export function getSavedApiResponsesForProjectApi(projectId: string, apiName: string): SavedApiResponseRow[] {
   const key = apiName.trim();
   if (!projectId.trim() || !key) return [];
   return savedResponsesCache[projectId]?.[key] ?? [];
-}
-
-function parseActivityTimeMs(isoLike: string | undefined): number {
-  if (!isoLike?.trim()) return 0;
-  const t = new Date(isoLike).getTime();
-  return Number.isNaN(t) ? 0 : t;
-}
-
-/** 메인 화면 등: API 메타·저장 응답 갱신 시각 기준 최근 수정 API (apiName 중복 시 더 최근 활동 1건) */
-export interface RecentModifiedApiItem {
-  projectId: string;
-  projectName: string;
-  apiName: string;
-  /** API 등록 시 설명 (없으면 빈 문자열) */
-  description: string;
-  method: string;
-  tran: string;
-  lastActivityAt: string;
-}
-
-export function getRecentModifiedApis(limit: number): RecentModifiedApiItem[] {
-  const cap = Math.max(1, Math.min(100, Math.floor(limit)));
-  const projects = getStoredProjects();
-  const candidates: RecentModifiedApiItem[] = [];
-
-  for (const p of projects) {
-    const endpoints = getEndpointsForProject(p.id);
-    for (const e of endpoints) {
-      const nameKey = e.name.trim();
-      if (!nameKey) continue;
-      const rows = savedResponsesCache[p.id]?.[nameKey] ?? [];
-      let latestMs = 0;
-      for (const r of rows) {
-        latestMs = Math.max(latestMs, parseActivityTimeMs(r.updatedAt), parseActivityTimeMs(r.createdAt));
-      }
-      const epMs = Math.max(parseActivityTimeMs(e.updatedAt), parseActivityTimeMs(e.lastModified));
-      const activityMs = Math.max(latestMs, epMs);
-      if (activityMs <= 0) continue;
-
-      candidates.push({
-        projectId: p.id,
-        projectName: p.name,
-        apiName: e.name,
-        description: e.description?.trim() ?? "",
-        method: e.method,
-        tran: e.tran,
-        lastActivityAt: new Date(activityMs).toISOString(),
-      });
-    }
-  }
-
-  candidates.sort((a, b) => parseActivityTimeMs(b.lastActivityAt) - parseActivityTimeMs(a.lastActivityAt));
-
-  const seenName = new Set<string>();
-  const out: RecentModifiedApiItem[] = [];
-  for (const c of candidates) {
-    const k = c.apiName.trim();
-    if (seenName.has(k)) continue;
-    seenName.add(k);
-    out.push(c);
-    if (out.length >= cap) break;
-  }
-  return out;
 }
 
 export async function refreshSavedResponsesFromDisk(projectId: string): Promise<void> {
@@ -1066,14 +955,14 @@ export function formatSaveApiResponseUserError(code: string): string {
     "response-not-found": "삭제할 응답을 찾을 수 없습니다.",
     "delete-failed": "응답을 삭제하지 못했습니다.",
     "duplicate-query-condition": "같은 쿼리 조건을 사용하는 응답이 이미 있습니다. 기존 응답의 조건을 수정하거나 다른 조건을 입력해 주세요.",
+    "api-target-changed": "더미 폴더 또는 API가 변경되었습니다. 폴더에서 API를 다시 열어 주세요.",
     "response-conflict": "다른 화면에서 이 응답이 먼저 변경되었습니다. API 상세에서 응답을 다시 연 뒤 수정해 주세요.",
   };
   return ko[code] ?? `요청을 처리할 수 없습니다. (${code})`;
 }
 
 export async function upsertSavedApiResponse(
-  projectId: string,
-  apiName: string,
+  { project, endpoint }: ProjectApi,
   input: {
     value: string | null;
     label: string;
@@ -1084,16 +973,20 @@ export async function upsertSavedApiResponse(
     expectedUpdatedAt?: string;
   },
 ): Promise<{ ok: true; value: string } | { ok: false; error: string }> {
+  const projectId = project.id;
   const p = getStoredProjects().find((x) => x.id === projectId);
   if (!p) return { ok: false, error: "not-found" };
 
-  const apiKey = apiName.trim();
+  const apiKey = endpoint.name.trim();
   if (!apiKey) return { ok: false, error: "empty-api-name" };
 
   const disk = getProjectsApi();
   const now = new Date().toISOString();
 
   if (!disk) {
+    if (!readBrowserApisRows(projectId).some((row) => row.id === endpoint.id && row.name === apiKey)) {
+      return { ok: false, error: "api-target-changed" };
+    }
     const all = readAllBrowserResponsesMap();
     const proj = { ...(all[projectId] ?? {}) };
     const list = [...(proj[apiKey] ?? [])];
@@ -1166,15 +1059,20 @@ export async function upsertSavedApiResponse(
   if (!folder) return { ok: false, error: "no-folder" };
 
   try {
-    const raw = await disk.upsertApiResponse(folder, apiKey, {
-      value: input.value,
-      label: input.label.trim() || apiKey,
-      description: input.description.trim(),
-      editorType: input.editorType,
-      configuration: input.configuration,
-      queryParams: input.queryParams,
-      expectedUpdatedAt: input.expectedUpdatedAt,
-    });
+    const raw = await disk.upsertApiResponse(
+      folder,
+      apiKey,
+      {
+        value: input.value,
+        label: input.label.trim() || apiKey,
+        description: input.description.trim(),
+        editorType: input.editorType,
+        configuration: input.configuration,
+        queryParams: input.queryParams,
+        expectedUpdatedAt: input.expectedUpdatedAt,
+      },
+      { projectId, apiId: endpoint.id },
+    );
     const res = raw as { ok?: boolean; value?: string; error?: string };
     if (!res.ok) {
       const err = res.error ?? "save-failed";
@@ -1190,11 +1088,12 @@ export async function upsertSavedApiResponse(
   }
 }
 
-export async function deleteSavedApiResponse(projectId: string, apiName: string, responseValue: string): Promise<{ ok: true } | { ok: false; error: string }> {
+export async function deleteSavedApiResponse({ project, endpoint }: ProjectApi, responseValue: string): Promise<{ ok: true } | { ok: false; error: string }> {
+  const projectId = project.id;
   const p = getStoredProjects().find((x) => x.id === projectId);
   if (!p) return { ok: false, error: "not-found" };
 
-  const apiKey = apiName.trim();
+  const apiKey = endpoint.name.trim();
   if (!apiKey) return { ok: false, error: "empty-api-name" };
 
   const val = responseValue.trim();
@@ -1203,6 +1102,9 @@ export async function deleteSavedApiResponse(projectId: string, apiName: string,
   const disk = getProjectsApi();
 
   if (!disk) {
+    if (!readBrowserApisRows(projectId).some((row) => row.id === endpoint.id && row.name === apiKey)) {
+      return { ok: false, error: "api-target-changed" };
+    }
     const all = readAllBrowserResponsesMap();
     const proj = { ...(all[projectId] ?? {}) };
     const list = [...(proj[apiKey] ?? [])];
@@ -1225,7 +1127,7 @@ export async function deleteSavedApiResponse(projectId: string, apiName: string,
     if (typeof disk.deleteApiResponse !== "function") {
       return { ok: false, error: "ipc-not-registered" };
     }
-    const raw = await disk.deleteApiResponse(folder, apiKey, val);
+    const raw = await disk.deleteApiResponse(folder, apiKey, val, { projectId, apiId: endpoint.id });
     const res = raw as { ok?: boolean; error?: string };
     if (!res.ok) {
       const err = res.error ?? "delete-failed";
@@ -1254,21 +1156,6 @@ export function getEndpointsForProject(projectId: string): ApiEndpoint[] {
     return [];
   }
   return [...list].sort(compareEndpointsByCreatedAt);
-}
-
-export function getProjectForApiName(apiName: string): Project | null {
-  const projects = getStoredProjects();
-  for (const p of projects) {
-    if (getEndpointsForProject(p.id).some((e) => e.name === apiName)) return p;
-  }
-  return null;
-}
-
-/** `apiName`이 프로젝트에 저장된 API인 경우 해당 엔드포인트(메서드·경로·설명 등) */
-export function getApiEndpointByName(apiName: string): ApiEndpoint | null {
-  const project = getProjectForApiName(apiName);
-  if (!project) return null;
-  return getEndpointsForProject(project.id).find((e) => e.name === apiName) ?? null;
 }
 
 export async function refreshProjectApisFromDisk(projectId: string): Promise<void> {
@@ -1621,7 +1508,7 @@ export function formatProjectUpdatedLabel(iso: string): string {
   return new Date(iso).toLocaleDateString("ko-KR");
 }
 
-/** Electron: userData/DataForge-projects 에서 목록 로드. 기존 localStorage 데이터는 1회 마이그레이션. */
+/** Electron: userData/DummyBridge-projects 에서 목록 로드. 기존 localStorage 데이터는 1회 마이그레이션. */
 export async function hydrateProjects(): Promise<void> {
   if (typeof window === "undefined") return;
   if (hydrateInFlight) return hydrateInFlight;
@@ -1630,12 +1517,22 @@ export async function hydrateProjects(): Promise<void> {
     const disk = getProjectsApi();
     if (disk) {
       let list = (await disk.list()) as unknown[];
-      if (list.length === 0) {
-        const legacy = readLegacyList();
-        if (legacy.length > 0) {
-          await disk.migrateFromLegacy(legacy as unknown[]);
-          clearLegacyList();
-          list = (await disk.list()) as unknown[];
+      const legacy = readLegacyList();
+      if (legacy.length || !list.length) {
+        const apis = legacy.length ? readAllBrowserApisMap() : {};
+        const responses = legacy.length ? readAllBrowserResponsesMap() : {};
+        const linkedClients = legacy.length ? readBrowserLinkedClientsMap() : {};
+        const result = (await disk.migrateFromLegacy(
+          legacy.map((row) => ({
+            ...row,
+            apis: apis[row.id],
+            responses: responses[row.id],
+            linkedClients: linkedClients[row.id] ?? row.linkedClients,
+          })),
+        )) as { ok: boolean; count?: number };
+        if (result.ok) {
+          if (legacy.length) clearLegacyList();
+          if (result.count) list = (await disk.list()) as unknown[];
         }
       }
       projectsCache = list.map((m) => manifestToProject(m as ManifestLike));
@@ -1701,24 +1598,6 @@ export type ProxyDiagnostics = {
     autoRestore: ProxyDiagnosticStep;
   };
 };
-export type ProxyRequestRecord = {
-  id: string;
-  timestamp: string;
-  method: string;
-  path: string;
-  result: "mock" | "upstream" | "error";
-  statusCode: number;
-  durationMs: number;
-  tranId?: string;
-  responseLabel?: string;
-  apiName?: string;
-  responseValue?: string;
-  editorType?: "default" | "test" | "error";
-  error?: string;
-  selectionRequired?: boolean;
-  candidateFolders?: Array<{ folderName: string; name: string }>;
-};
-
 /** Electron 전용 — 브라우저 단독 실행 시 null */
 export async function getMockProxyStatus(): Promise<MockProxyStatus | null> {
   if (typeof window === "undefined") return null;
@@ -1907,12 +1786,16 @@ export async function setAppProxyConfig(
     mockApiLatencyMs?: Record<string, number> | null;
     mockActiveApiResponses?: Record<string, MockActiveApiResponseRef> | null;
     mockTranFolderSelections?: Record<string, string> | null;
+    mockSelection?: MockSelectionChange;
   },
 ): Promise<{ ok: true; config: AppProxyConfig } | { ok: false; error: string }> {
   const disk = getProjectsApi();
   if (disk && typeof disk.setAppProxyConfig === "function") {
     const res = (await disk.setAppProxyConfig(partial)) as { ok?: boolean; config?: AppProxyConfig; error?: string };
-    if (res?.ok && res.config) return { ok: true, config: res.config };
+    if (res?.ok && res.config) {
+      if (partial.mockSelection) notifyMockSelection(res.config);
+      return { ok: true, config: res.config };
+    }
     return { ok: false, error: res?.error ?? "save-failed" };
   }
   const cur = readBrowserAppProxyConfig();
@@ -2072,9 +1955,12 @@ export async function setAppProxyConfig(
     mockTranAliases,
     mockApiLatencyMs,
     mockActiveApiResponses,
+    mockResponseValuesByApi: cur.mockResponseValuesByApi,
     mockTranFolderSelections,
   };
+  if (partial.mockSelection) applyMockSelectionChange(next, partial.mockSelection);
   writeBrowserAppProxyConfig(next);
+  if (partial.mockSelection) notifyMockSelection(next);
   return { ok: true, config: next };
 }
 
@@ -2303,6 +2189,9 @@ export async function deleteProject(projectId: string): Promise<{ ok: boolean; e
   delete diskEndpointsCache[projectId];
   removeBrowserApisForProject(projectId);
   removeBrowserSavedResponsesForProject(projectId);
+  const config = readBrowserAppProxyConfig();
+  forgetMockFolder(config, p.id, p.folderName ?? p.id);
+  writeBrowserAppProxyConfig(config);
   notifyProjectsChanged();
   notifyProjectApisChanged();
   notifySavedApiResponsesChanged();
@@ -2596,90 +2485,40 @@ export async function setStoredApiLatencyMs(apiName: string, ms: number, options
   }
 }
 
-/** API 상세 「사용」 — 모의 HTTP 서버가 읽을 활성 응답을 app-proxy-config에 저장 */
-export async function persistMockActiveApiResponse(
-  apiName: string,
-  active: MockActiveApiResponseRef | null,
-  options?: { alsoKeys?: string[]; servingFolderName?: string | null },
-): Promise<{ ok: true } | { ok: false; error: string }> {
-  const keys = new Set<string>();
-  const primary = apiName.trim();
-  if (primary) keys.add(primary);
-  for (const alt of options?.alsoKeys ?? []) {
-    const t = alt.trim();
-    if (t) keys.add(t);
-  }
-  if (keys.size === 0) return { ok: false, error: "empty-api-name" };
+export const MOCK_SELECTION_CHANGED_EVENT = "dummybridge-mock-selection-changed";
 
-  const buildMerged = (cur: Record<string, MockActiveApiResponseRef>) => {
-    const merged = { ...cur };
-    if (!active?.responseValue?.trim()) {
-      for (const k of keys) delete merged[k];
-    } else {
-      const entry = { responseValue: active.responseValue.trim(), editorType: active.editorType };
-      for (const k of keys) merged[k] = entry;
-    }
-    return merged;
-  };
-
-  const disk = getProjectsApi();
-  if (disk && typeof disk.setAppProxyConfig === "function") {
-    try {
-      const cur = await getAppProxyConfig();
-      const merged = buildMerged(cur.mockActiveApiResponses ?? {});
-      const raw = await disk.setAppProxyConfig({
-        mockActiveApiResponses: merged,
-        ...(options?.servingFolderName ? { proxyServer: { servingFolderName: options.servingFolderName } } : {}),
-      });
-      const result = raw as { ok?: boolean; config?: AppProxyConfig; error?: string };
-      if (!result.ok) return { ok: false, error: result.error ?? "save-failed" };
-      const browserCur = readBrowserAppProxyConfig();
-      writeBrowserAppProxyConfig(result.config ?? {
-        ...browserCur,
-        proxyServer: options?.servingFolderName
-          ? { ...browserCur.proxyServer, servingFolderName: options.servingFolderName }
-          : browserCur.proxyServer,
-        mockActiveApiResponses: merged,
-      });
-      return { ok: true };
-    } catch (error) {
-      return { ok: false, error: error instanceof Error ? error.message : "save-failed" };
-    }
-  } else {
-    const browserCur = readBrowserAppProxyConfig();
-    writeBrowserAppProxyConfig({
-      ...browserCur,
-      proxyServer: options?.servingFolderName
-        ? { ...browserCur.proxyServer, servingFolderName: options.servingFolderName }
-        : browserCur.proxyServer,
-      mockActiveApiResponses: buildMerged(browserCur.mockActiveApiResponses ?? {}),
-    });
-    return { ok: true };
-  }
+function notifyMockSelection(config: AppProxyConfig): void {
+  window.dispatchEvent(new CustomEvent(MOCK_SELECTION_CHANGED_EVENT, { detail: config }));
 }
 
-export async function clearMockActiveApiResponseIfMatches(
-  apiName: string,
+async function saveMockResponseSelection(
+  { project, endpoint }: ProjectApi,
   responseValue: string,
-  options?: { alsoKeys?: string[] },
-): Promise<{ ok: true; cleared: boolean } | { ok: false; error: string }> {
-  const rv = responseValue.trim();
-  if (!rv) return { ok: true, cleared: false };
-  const keys = new Set<string>();
-  const primary = apiName.trim();
-  if (primary) keys.add(primary);
-  for (const alt of options?.alsoKeys ?? []) {
-    const t = alt.trim();
-    if (t) keys.add(t);
-  }
+  kind: "response" | "clear",
+): Promise<{ ok: true } | { ok: false; error: string }> {
   try {
-    const cfg = await getAppProxyConfig();
-    const map = cfg.mockActiveApiResponses ?? {};
-    const matched = [...keys].some((k) => map[k]?.responseValue === rv);
-    if (!matched) return { ok: true, cleared: false };
-    const result = await persistMockActiveApiResponse(primary, null, options);
-    return result.ok ? { ok: true, cleared: true } : result;
+    const result = await setAppProxyConfig({
+      mockSelection: {
+        kind,
+        tran: endpoint.tran.trim() || endpoint.name,
+        folderName: project.folderName ?? project.id,
+        projectId: project.id,
+        apiId: endpoint.id,
+        apiName: endpoint.name,
+        responseValue,
+      },
+    });
+    if (result.ok) return { ok: true };
+    return result;
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : "save-failed" };
   }
+}
+
+export function persistMockActiveApiResponse(api: ProjectApi, responseValue: string): Promise<{ ok: true } | { ok: false; error: string }> {
+  return saveMockResponseSelection(api, responseValue, "response");
+}
+
+export function clearMockActiveApiResponseIfMatches(api: ProjectApi, responseValue: string): Promise<{ ok: true } | { ok: false; error: string }> {
+  return saveMockResponseSelection(api, responseValue, "clear");
 }

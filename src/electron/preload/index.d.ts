@@ -1,3 +1,6 @@
+import type { MockSelectionChange } from "../../libs/projects/mock-selection";
+import type { ProxyRequestRecord } from "../../types/proxy-request";
+import type { ApiIdentity } from "../../libs/projects/api-identity";
 import type { AppProxyConfig, LinkedClientEntry } from "@/types";
 
 export interface ProjectManifest {
@@ -90,8 +93,9 @@ export interface ProjectFsApi {
     folderName: string,
     apiName: string,
     payload: { value: string | null; label: string; description: string; editorType: string; configuration: string; queryParams?: Record<string, string>; expectedUpdatedAt?: string },
+    target?: ApiIdentity,
   ) => Promise<{ ok: true; value: string } | { ok: false; error: string }>;
-  deleteApiResponse: (folderName: string, apiName: string, responseValue: string) => Promise<{ ok: true } | { ok: false; error: string }>;
+  deleteApiResponse: (folderName: string, apiName: string, responseValue: string, target?: ApiIdentity) => Promise<{ ok: true } | { ok: false; error: string }>;
   getAppProxyConfig: () => Promise<AppProxyConfig>;
   pickServerDirectory: () => Promise<{ ok: true; path: string } | { ok: false; error: string }>;
   detectServerCommand: (workdir: string) => Promise<
@@ -131,6 +135,7 @@ export interface ProjectFsApi {
       mockTranAliases?: Record<string, string> | null;
       mockProfile?: "legacy-tran-envelope" | "generic-json";
       mockTranFolderSelections?: Record<string, string> | null;
+      mockSelection?: MockSelectionChange;
     },
   ) => Promise<{ ok: true; config: AppProxyConfig } | { ok: false; error: string }>;
   resetProxySettings: () => Promise<
@@ -159,23 +164,7 @@ export interface ProjectFsApi {
       solution?: string;
     }>;
   }>;
-  getRecentProxyRequests: () => Promise<Array<{
-    id: string;
-    timestamp: string;
-    method: string;
-    path: string;
-    result: "mock" | "upstream" | "error";
-    statusCode: number;
-    durationMs: number;
-    tranId?: string;
-    responseLabel?: string;
-    apiName?: string;
-    responseValue?: string;
-    editorType?: "default" | "test" | "error";
-    error?: string;
-    selectionRequired?: boolean;
-    candidateFolders?: Array<{ folderName: string; name: string }>;
-  }>>;
+  getRecentProxyRequests: () => Promise<ProxyRequestRecord[]>;
   clearRecentProxyRequests: () => Promise<{ ok: true }>;
 }
 

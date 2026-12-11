@@ -11,7 +11,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
           <a href="/licenses" className="hover:text-label-common">
             Open Source Licenses
           </a>
-          {" · "}© {new Date().getFullYear()} DataForge. Built with Electron + React.
+          {" · "}© {new Date().getFullYear()} DummyBridge. Built with Electron + React.
         </footer>
       </div>
       <div id="modal" />

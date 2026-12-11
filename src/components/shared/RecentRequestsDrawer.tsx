@@ -9,15 +9,11 @@ import Btn from "@/components/common/Btn";
 import Modal from "@/components/common/Modal";
 import { ConfirmModal, NoticeModal } from "@/components/common/modals";
 import { getAppPathname, navigateApp } from "@/libs/app-navigation";
-import {
-  clearRecentProxyRequests,
-  getAppProxyConfig,
-  getEndpointsForProject,
-  getRecentProxyRequests,
-  getStoredProjects,
-  setAppProxyConfig,
-  type ProxyRequestRecord,
-} from "@/libs/projects/store";
+import { folderForTran } from "@/libs/projects/mock-selection";
+import { clearRecentProxyRequests, getAppProxyConfig, getRecentProxyRequests, getStoredProjects, setAppProxyConfig } from "@/libs/projects/store";
+
+import type { ProxyRequestRecord } from "@/types/proxy-request";
+import { getApiDetailHref, resolveProjectApi } from "@/libs/projects/api-route";
 
 function isTranApiRequest(request: ProxyRequestRecord): boolean {
   if (request.method !== "POST") return false;
@@ -28,36 +24,10 @@ function isTranApiRequest(request: ProxyRequestRecord): boolean {
   }
 }
 
-type RequestApiMetadata = { name: string; description: string };
-
-function findRequestApiMetadata(request: ProxyRequestRecord, servingFolderName: string | null): RequestApiMetadata | null {
-  const requestApiName = request.apiName?.trim() ?? "";
-  const tranId = request.tranId?.trim() ?? "";
-  const normalizedApiName = requestApiName.toLowerCase();
-  const normalizedTranId = tranId.toLowerCase();
-
-  const projects = getStoredProjects();
-  const orderedProjects = servingFolderName ? [...projects].sort((a, b) => Number(b.folderName === servingFolderName) - Number(a.folderName === servingFolderName)) : projects;
-  for (const project of orderedProjects) {
-    const endpoint = getEndpointsForProject(project.id).find((item) => {
-      const name = item.name.trim().toLowerCase();
-      const tran = item.tran.trim().toLowerCase();
-      return Boolean((normalizedApiName && name === normalizedApiName) || (normalizedTranId && tran === normalizedTranId));
-    });
-    if (endpoint) return { name: endpoint.name.trim(), description: endpoint.description.trim() };
-  }
-
-  return requestApiName ? { name: requestApiName, description: "" } : null;
-}
-
-function mockApiDetailHref(request: ProxyRequestRecord, metadata: RequestApiMetadata | null): string | null {
-  if (request.result !== "mock") return null;
-
-  // 이전 기록이나 외부 모의 서버 응답에는 apiName 헤더가 없을 수 있습니다.
-  // 가져온 더미 데이터는 tranId가 API 이름인 경우가 많으므로 상세 화면 이동의 안전한 폴백으로 사용합니다.
-  const apiName = metadata?.name?.trim() || request.apiName?.trim() || request.tranId?.trim() || "";
-  if (!apiName) return null;
-  return `/api/${encodeURIComponent(apiName)}`;
+function requiresFolderSelection(request: ProxyRequestRecord, selections: Record<string, string>): boolean {
+  if (!request.selectionRequired || !request.tranId) return false;
+  const selected = folderForTran(selections, request.tranId);
+  return !request.candidateFolders?.some((folder) => folder.folderName === selected);
 }
 
 type RequestDateGroup = { key: string; label: string; requests: ProxyRequestRecord[] };
@@ -95,7 +65,6 @@ export default function RecentRequestsDrawer(): JSX.Element {
   const [seenThroughMs, setSeenThroughMs] = useState(0);
   const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
   const [clearErrorOpen, setClearErrorOpen] = useState(false);
-  const [servingFolderName, setServingFolderName] = useState<string | null>(null);
   const [folderSelections, setFolderSelections] = useState<Record<string, string>>({});
   const [selectionTarget, setSelectionTarget] = useState<ProxyRequestRecord | null>(null);
   const [selectedFolderName, setSelectedFolderName] = useState("");
@@ -127,7 +96,6 @@ export default function RecentRequestsDrawer(): JSX.Element {
     const reload = async (): Promise<void> => {
       const [next, config] = await Promise.all([getRecentProxyRequests(), getAppProxyConfig()]);
       setRequests(next.filter(isTranApiRequest));
-      setServingFolderName(config.proxyServer.servingFolderName ?? null);
       setFolderSelections(config.mockTranFolderSelections ?? {});
     };
     void reload();
@@ -168,7 +136,7 @@ export default function RecentRequestsDrawer(): JSX.Element {
 
   const requestGroups = groupRequestsByDate(requests);
   const unreadCount = requests.filter((request) => new Date(request.timestamp).getTime() > seenThroughMs).length;
-  const unresolvedSelectionCount = requests.filter((request) => request.selectionRequired && request.tranId && !folderSelections[request.tranId]).length;
+  const unresolvedSelectionCount = requests.filter((request) => requiresFolderSelection(request, folderSelections)).length;
   const hideOnDummySettings = currentPath !== "/" && (currentPath === "/api/json" || /^\/api\/[^/]+$/.test(currentPath));
 
   useEffect(() => {
@@ -267,10 +235,9 @@ export default function RecentRequestsDrawer(): JSX.Element {
                 if (!tranId || !selectedFolderName || selectionSaving) return;
                 setSelectionSaving(true);
                 void (async () => {
-                  const next = { ...folderSelections, [tranId]: selectedFolderName };
-                  const saved = await setAppProxyConfig({ mockTranFolderSelections: next });
+                  const saved = await setAppProxyConfig({ mockSelection: { kind: "folder", tran: tranId, folderName: selectedFolderName } });
                   if (saved.ok) {
-                    setFolderSelections(next);
+                    setFolderSelections(saved.config.mockTranFolderSelections ?? {});
                     setSelectionTarget(null);
                     setOpen(true);
                   }
@@ -358,9 +325,19 @@ export default function RecentRequestsDrawer(): JSX.Element {
                   <div className="space-y-3">
                     {group.requests.map((request) => {
                       const resultText = request.result === "mock" ? "더미 응답" : request.result === "upstream" ? "실제 서버" : "실패";
-                      const needsFolderSelection = Boolean(request.selectionRequired && request.tranId && !folderSelections[request.tranId]);
-                      const apiMetadata = findRequestApiMetadata(request, servingFolderName);
-                      const apiDetailHref = mockApiDetailHref(request, apiMetadata);
+                      const needsFolderSelection = requiresFolderSelection(request, folderSelections);
+                      const api =
+                        request.apiSource === null
+                          ? null
+                          : resolveProjectApi(
+                              request.apiSource ?? {
+                                apiName: request.apiName,
+                                tranId: request.tranId,
+                              },
+                            );
+                      const apiName = api?.endpoint.name ?? request.apiName;
+                      const description = api?.endpoint.description;
+                      const apiDetailHref = api && request.result === "mock" ? getApiDetailHref(api.project.id, api.endpoint) : null;
                       const canEditMock = Boolean(apiDetailHref);
                       const openMockEditor = (): void => {
                         if (!apiDetailHref) return;
@@ -389,10 +366,10 @@ export default function RecentRequestsDrawer(): JSX.Element {
                               <p className="typo-body-1-normal text-label-normal truncate font-bold" title={request.tranId || "트랜 ID 없음"}>
                                 {request.tranId || "트랜 ID 확인 불가"}
                               </p>
-                              {apiMetadata?.name ? (
-                                <p className="typo-caption-1 text-label-assistant mt-1 truncate" title={[apiMetadata.name, apiMetadata.description].filter(Boolean).join(" · ")}>
-                                  <span className="text-label-normal font-medium">{apiMetadata.name}</span>
-                                  {apiMetadata.description ? <span> · {apiMetadata.description}</span> : null}
+                              {apiName ? (
+                                <p className="typo-caption-1 text-label-assistant mt-1 truncate" title={[apiName, description].filter(Boolean).join(" · ")}>
+                                  <span className="text-label-normal font-medium">{apiName}</span>
+                                  {description ? <span> · {description}</span> : null}
                                 </p>
                               ) : null}
                               <p className="typo-caption-1 text-label-assistant mt-1">POST /api</p>

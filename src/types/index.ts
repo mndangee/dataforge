@@ -1,4 +1,4 @@
-/** DataForge와 연동할 프로젝트(앱·클라이언트) 메타 — CORS 등 */
+/** DummyBridge와 연동할 프로젝트(앱·클라이언트) 메타 — CORS 등 */
 export interface LinkedClientEntry {
   id: string
   label: string
@@ -27,7 +27,7 @@ export interface AppProxyInterceptGatewayConfig {
   upstreamPort: number
   /**
    * true이면 게이트웨이 기동 후 `upstreamWorkdir`에서 백엔드 프로세스를 대신 실행합니다
-   * (수동으로 `npm run` 할 필요 없음 — 실행 방식은 DataForge 구현에 따름).
+   * (수동으로 `npm run` 할 필요 없음 — 실행 방식은 DummyBridge 구현에 따름).
    */
   autoStartUpstream?: boolean
   /** 자동 실행 시 작업 폴더 (예: 다른 프로젝트의 server 디렉터리) */
@@ -43,7 +43,7 @@ export interface AppProxyConfig {
   proxyServer: {
     port: number
     enabled: boolean
-    /** @deprecated 모의 서버는 모든 프로젝트를 탐색하므로 미사용. 이전 설정 파일 호환용 */
+    /** @deprecated 트랜별 폴더 선택이 없는 구버전 설정의 우선 폴더 */
     servingFolderName?: string | null
     /**
      * 폴백 JSON 폴더 절대 경로(또는 `~/...`) — 연동 프로젝트의 dummy/sample 트랜 JSON 등.
@@ -83,7 +83,7 @@ export interface AppProxyConfig {
   mockProfile?: MockProfileType
   /**
    * 요청 본문의 트랜 키(예: header.tranId) → 스토어 API 이름.
-   * 클라이언트 트랜 ID와 DataForge API 이름이 다를 때 매핑.
+   * 클라이언트 트랜 ID와 DummyBridge API 이름이 다를 때 매핑.
    */
   mockTranAliases?: Record<string, string>
   /**
@@ -91,10 +91,12 @@ export interface AppProxyConfig {
    */
   mockApiLatencyMs?: Record<string, number>
   /**
-   * API별 「사용」으로 지정한 활성 응답. 모의 HTTP 서버가 responses-store에서 이 응답을 반환.
+   * 이전 버전의 이름 기반 응답 선택. 폴더와 API ID로 저장한 선택이 없을 때 읽는다.
    */
   mockActiveApiResponses?: Record<string, MockActiveApiResponseRef>
-  /** 동일 트랜이 여러 더미 폴더에 있을 때 사용자가 선택한 폴더명 */
+  /** 폴더 ID → API ID → 선택한 응답 값. null이면 이전 이름 기반 선택도 해제된 상태. */
+  mockResponseValuesByApi?: Record<string, Record<string, string | null>>
+  /** 트랜별로 지정한 더미 폴더명 */
   mockTranFolderSelections?: Record<string, string>
 }
 
@@ -113,7 +115,7 @@ export interface Project {
   /** ISO 8601 */
   updatedAt: string
   isFavorite: boolean
-  /** Electron: userData/DataForge-projects 아래 폴더명 */
+  /** Electron: userData/DummyBridge-projects 아래 폴더명 */
   folderName?: string
   /** project.json — 이 응답 묶음을 사용할 외부 프로젝트 목록 */
   linkedClients?: LinkedClientEntry[]

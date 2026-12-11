@@ -1,3 +1,5 @@
+import type { MockSelectionChange } from "../../libs/projects/mock-selection";
+import type { ApiIdentity } from "../../libs/projects/api-identity";
 import { contextBridge, ipcRenderer } from "electron";
 
 import type { LinkedClientEntry } from "../../types";
@@ -28,9 +30,9 @@ const projects = {
   clearApiMetadataSources: (folderName: string) => ipcRenderer.invoke("project-fs:clearApiMetadataSources", folderName),
   deleteApi: (folderName: string, apiId: string) => ipcRenderer.invoke("project-fs:deleteApi", folderName, apiId),
   getResponsesStore: (folderName: string) => ipcRenderer.invoke("project-fs:getResponsesStore", folderName),
-  upsertApiResponse: (folderName: string, apiName: string, payload: { value: string | null; label: string; description: string; editorType: string; configuration: string; queryParams?: Record<string, string>; expectedUpdatedAt?: string }) =>
-    ipcRenderer.invoke("project-fs:upsertApiResponse", folderName, apiName, payload),
-  deleteApiResponse: (folderName: string, apiName: string, responseValue: string) => ipcRenderer.invoke("project-fs:deleteApiResponse", folderName, apiName, responseValue),
+  upsertApiResponse: (folderName: string, apiName: string, payload: { value: string | null; label: string; description: string; editorType: string; configuration: string; queryParams?: Record<string, string>; expectedUpdatedAt?: string }, target?: ApiIdentity) =>
+    ipcRenderer.invoke("project-fs:upsertApiResponse", folderName, apiName, payload, target),
+  deleteApiResponse: (folderName: string, apiName: string, responseValue: string, target?: ApiIdentity) => ipcRenderer.invoke("project-fs:deleteApiResponse", folderName, apiName, responseValue, target),
   getAppProxyConfig: () => ipcRenderer.invoke("project-fs:getAppProxyConfig"),
   pickServerDirectory: () => ipcRenderer.invoke("project-fs:pickServerDirectory"),
   detectServerCommand: (workdir: string) => ipcRenderer.invoke("project-fs:detectServerCommand", workdir),
@@ -63,6 +65,7 @@ const projects = {
     mockTranAliases?: Record<string, string> | null;
     mockProfile?: "legacy-tran-envelope" | "generic-json";
     mockTranFolderSelections?: Record<string, string> | null;
+    mockSelection?: MockSelectionChange;
   }) => ipcRenderer.invoke("project-fs:setAppProxyConfig", partial),
   resetProxySettings: () => ipcRenderer.invoke("project-fs:resetProxySettings"),
   resetAllUserData: () => ipcRenderer.invoke("project-fs:resetAllUserData"),
