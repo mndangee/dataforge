@@ -1,7 +1,7 @@
 /**
  * Electron userData 내 프로젝트 디렉터리 레이아웃 (버전 1)
  *
- * DataForge-projects/
+ * DummyBridge-projects/
  *   {folderName}/                 ← 프로젝트 이름 기반 slug, 충돌 시 -2, -3 …
  *     project.json                ← 메타데이터 (id, name, description, 날짜, 즐겨찾기, folderName)
  *     apis/

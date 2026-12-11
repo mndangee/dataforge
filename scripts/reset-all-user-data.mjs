@@ -1,6 +1,6 @@
 /**
  * Electron 앱이 쓰는 사용자 데이터를 초기화합니다.
- * - DataForge-projects/ 안의 모든 프로젝트 폴더 삭제
+ * - DummyBridge-projects/ 안의 모든 프로젝트 폴더 삭제
  * - proxy-app-config.json 삭제(다음 실행 시 기본값으로 재생성)
  * - 최근 API 요청 기록과 임시 API 정보 연결 파일 삭제
  *
@@ -11,17 +11,18 @@
  */
 import { existsSync, mkdirSync, readdirSync, rmSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
+import { finishLegacyMigrationAfterReset } from "../src/electron/main/legacy-user-data.ts";
 import { join } from "node:path";
 
 function electronUserDataDir() {
   const p = process.platform;
-  if (p === "darwin") return join(homedir(), "Library", "Application Support", "DataForge");
-  if (p === "win32") return join(process.env.APPDATA || join(homedir(), "AppData", "Roaming"), "DataForge");
-  return join(homedir(), ".config", "DataForge");
+  if (p === "darwin") return join(homedir(), "Library", "Application Support", "DummyBridge");
+  if (p === "win32") return join(process.env.APPDATA || join(homedir(), "AppData", "Roaming"), "DummyBridge");
+  return join(homedir(), ".config", "DummyBridge");
 }
 
 const root = electronUserDataDir();
-const projectsDir = join(root, "DataForge-projects");
+const projectsDir = join(root, "DummyBridge-projects");
 const configFile = join(root, "proxy-app-config.json");
 const recentRequestsFile = join(root, "recent-proxy-requests.json");
 const interfaceSourceFile = join(root, "import-interface-source.json");
@@ -37,6 +38,7 @@ if (existsSync(projectsDir)) {
   rmSync(projectsDir, { recursive: true, force: true });
 }
 mkdirSync(projectsDir, { recursive: true });
+await finishLegacyMigrationAfterReset(root);
 console.log(`비움 후 생성: ${projectsDir}`);
 
 for (const file of [configFile, recentRequestsFile, interfaceSourceFile]) {

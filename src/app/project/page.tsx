@@ -4,27 +4,23 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 // Assets
-import DownloadIcon from "@/assets/svg/DownloadIcon";
 import PlusIcon from "@/assets/svg/PlusIcon";
 // Components
 import Btn from "@/components/common/Btn";
 import Input from "@/components/common/Input";
-import ApiEndpointsTable, { type ApiEndpointsTableHandle } from "@/components/project/ApiEndpointsTable";
+import ApiEndpointsTable from "@/components/project/ApiEndpointsTable";
 import NoApiEndpoints from "@/components/project/NoApiEndpoints";
-import { ApiImportConflictModal, ConfirmModal, NoticeModal, RegisterApiModal, type ApiImportConflictPolicy } from "@/components/common/modals";
+import { ConfirmModal, NoticeModal, RegisterApiModal } from "@/components/common/modals";
 import Header from "@/components/shared/Header";
 import Navigation from "@/components/shared/Navigation";
 
 // Libs
 import { navigateApp } from "@/libs/app-navigation";
-import { markRegisteredApiJsonResponse } from "@/libs/datadummy/api";
 import { getProjectBySlug, getProjectRouteSlug } from "@/libs/datadummy/home";
 import {
-  formatAddApiUserError,
   clearProjectApiMetadataSources,
   getEndpointsForProject,
   getSavedApiResponsesForProjectApi,
-  importProjectApisFromJsonPick,
   reanalyzeProjectApiMetadata,
   PROJECT_APIS_CHANGED_EVENT,
   refreshProjectApisFromDisk,
@@ -43,12 +39,7 @@ export default function ProjectPage({ projectSlug }: ProjectPageProps) {
   const [apiSearchQuery, setApiSearchQuery] = useState("");
   const [metadataAnalyzing, setMetadataAnalyzing] = useState(false);
   const [metadataResetConfirmOpen, setMetadataResetConfirmOpen] = useState(false);
-  const [importConflict, setImportConflict] = useState<{ sessionId: string; fileNames: string[] } | null>(null);
-  const [importConflictBusy, setImportConflictBusy] = useState(false);
-  const [importConflictPolicy, setImportConflictPolicy] = useState<ApiImportConflictPolicy | null>(null);
-  const [apiImporting, setApiImporting] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
-  const apiTableRef = useRef<ApiEndpointsTableHandle>(null);
   const mainScrollRef = useRef<HTMLDivElement>(null);
   const moreMenuRef = useRef<HTMLDivElement>(null);
 
@@ -87,68 +78,8 @@ export default function ProjectPage({ projectSlug }: ProjectPageProps) {
     };
   }, [moreMenuOpen]);
 
-  const importSaving = apiImporting || importConflictBusy;
-  const importInteractionLocked = importSaving || Boolean(importConflict);
-
-  useEffect(() => {
-    if (!importSaving) return;
-    const showLeaveNotice = () => {
-      setImportNotice({ open: true, message: "API를 가져오는 중입니다. 저장이 끝난 후 이동해 주세요." });
-    };
-    const onBeforeNavigate = (event: Event) => {
-      event.preventDefault();
-      showLeaveNotice();
-    };
-    const onBeforeUnload = (event: BeforeUnloadEvent) => {
-      event.preventDefault();
-      event.returnValue = "";
-      showLeaveNotice();
-    };
-    const onLinkClick = (event: MouseEvent) => {
-      const target = event.target instanceof Element ? event.target.closest("a[href]") : null;
-      if (!target) return;
-      event.preventDefault();
-      event.stopPropagation();
-      showLeaveNotice();
-    };
-    window.addEventListener("dataforge-before-navigate", onBeforeNavigate);
-    window.addEventListener("beforeunload", onBeforeUnload);
-    document.addEventListener("click", onLinkClick, true);
-    return () => {
-      window.removeEventListener("dataforge-before-navigate", onBeforeNavigate);
-      window.removeEventListener("beforeunload", onBeforeUnload);
-      document.removeEventListener("click", onLinkClick, true);
-    };
-  }, [importSaving]);
-
-  if (!project) {
-    return (
-      <div className="flex h-full min-h-0 w-full min-w-0 overflow-x-hidden">
-        <Navigation activeProjectSlug={null} onNewProject={() => navigateApp("/")} />
-        <div id="app-main" className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden">
-          <div className="border-border-enabled bg-background-white border-b">
-            <div className="mx-auto w-full max-w-[1600px] px-6 pt-6">
-              <button
-                type="button"
-                onClick={() => {
-                  navigateApp("/");
-                }}
-                className="typo-caption-1 text-label-assistant hover:text-label-normal mb-1 w-fit cursor-pointer text-left transition-colors"
-              >
-                ← 홈으로 돌아가기
-              </button>
-            </div>
-            <Header variant="sub" title="프로젝트" className="!pt-3" />
-          </div>
-          <div className="flex min-w-0 flex-1 items-center justify-center px-6 py-16">
-            <p className="typo-body-1-normal text-label-assistant text-center">등록된 프로젝트가 없거나 찾을 수 없습니다. 홈에서 프로젝트를 만들어 주세요.</p>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  const endpoints = useMemo(() => getEndpointsForProject(project.id), [project.id, listTick]);
+  const projectId = project?.id ?? "";
+  const endpoints = useMemo(() => (projectId ? getEndpointsForProject(projectId) : []), [projectId, listTick]);
   const filteredEndpoints = useMemo(() => {
     const q = apiSearchQuery.trim().toLowerCase();
     if (!q) return endpoints;
@@ -156,78 +87,20 @@ export default function ProjectPage({ projectSlug }: ProjectPageProps) {
       const name = (e.name ?? "").toLowerCase();
       const tran = (e.tran ?? "").toLowerCase();
       const description = (e.description ?? "").toLowerCase();
-      const responseText = getSavedApiResponsesForProjectApi(project.id, e.name)
-        .map((response) =>
-          [response.label, response.description, ...Object.entries(response.queryParams ?? {}).flat()].join(" "),
-        )
+      const responseText = getSavedApiResponsesForProjectApi(projectId, e.name)
+        .map((response) => [response.label, response.description, ...Object.entries(response.queryParams ?? {}).flat()].join(" "))
         .join(" ")
         .toLowerCase();
       return name.includes(q) || tran.includes(q) || description.includes(q) || responseText.includes(q);
     });
-  }, [endpoints, apiSearchQuery, project.id, listTick]);
-  const currentProjectSlug = projectSlug ?? getProjectRouteSlug(project);
-
-  const applyImportResult = useCallback((r: Extract<Awaited<ReturnType<typeof importProjectApisFromJsonPick>>, { ok: true }>) => {
-    for (const name of new Set(r.touchedApiNames)) markRegisteredApiJsonResponse(name);
-    bumpList();
-    const lines = r.fileResults.slice(0, 8).map((item) => {
-      const label = item.status === "failed" ? "실패" : item.status === "skipped" ? "건너뜀" : "반영";
-      return `· ${label}: ${item.fileName}${item.reason ? ` — ${item.reason}` : ""}`;
-    });
-    const more = r.fileResults.length > lines.length ? [`· 외 ${r.fileResults.length - lines.length}개`] : [];
-    setImportNotice({
-      open: true,
-      message: [
-        `새 응답 ${r.imported}개 · 업데이트 ${r.updated}개 · 건너뜀 ${r.skipped}개 · 실패 ${r.errors.length}개`,
-        ...(lines.length ? ["", ...lines, ...more] : []),
-      ].join("\n"),
-    });
-  }, [bumpList]);
-
-  const handleImportApiJson = useCallback(async () => {
-    if (apiImporting || importConflict) return;
-    setApiImporting(true);
-    try {
-      const r = await importProjectApisFromJsonPick(project.id);
-      if (!r.ok) {
-        if (r.error === "cancelled") return;
-        if (r.error === "changed-file-conflict" && r.sessionId && r.conflictFiles?.length) {
-          setImportConflict({ sessionId: r.sessionId, fileNames: r.conflictFiles });
-          return;
-        }
-        const msg = [formatAddApiUserError(r.error), ...(r.errors?.length ? ["", ...r.errors] : [])].join("\n");
-        setImportNotice({ open: true, message: msg });
-        return;
-      }
-      applyImportResult(r);
-    } finally {
-      setApiImporting(false);
-    }
-  }, [project.id, apiImporting, importConflict, applyImportResult]);
-
-  const handleImportConflict = useCallback(async (policy: ApiImportConflictPolicy) => {
-    if (!importConflict || importConflictBusy) return;
-    setImportConflictPolicy(policy);
-    setImportConflictBusy(true);
-    try {
-      const r = await importProjectApisFromJsonPick(project.id, { sessionId: importConflict.sessionId, conflictPolicy: policy });
-      setImportConflict(null);
-      if (!r.ok) {
-        setImportNotice({ open: true, message: [formatAddApiUserError(r.error), ...(r.errors?.length ? ["", ...r.errors] : [])].join("\n") });
-        return;
-      }
-      applyImportResult(r);
-    } finally {
-      setImportConflictBusy(false);
-      setImportConflictPolicy(null);
-    }
-  }, [project.id, importConflict, importConflictBusy, applyImportResult]);
+  }, [endpoints, apiSearchQuery, projectId, listTick]);
+  const currentProjectSlug = project ? (projectSlug ?? getProjectRouteSlug(project)) : "";
 
   const handleReanalyzeMetadata = useCallback(async (chooseNewSources = false) => {
-    if (metadataAnalyzing) return;
+    if (!projectId || metadataAnalyzing) return;
     setMetadataAnalyzing(true);
     try {
-      const result = await reanalyzeProjectApiMetadata(project.id, { chooseNewSources });
+      const result = await reanalyzeProjectApiMetadata(projectId, { chooseNewSources });
       if (!result.ok) {
         if (result.error === "cancelled") return;
         const message = result.error === "no-interface-data"
@@ -249,13 +122,13 @@ export default function ProjectPage({ projectSlug }: ProjectPageProps) {
     } finally {
       setMetadataAnalyzing(false);
     }
-  }, [project.id, metadataAnalyzing, bumpList]);
+  }, [projectId, metadataAnalyzing, bumpList]);
 
   const handleClearMetadataSources = useCallback(async () => {
-    if (metadataAnalyzing) return;
+    if (!projectId || metadataAnalyzing) return;
     setMetadataAnalyzing(true);
     try {
-      const result = await clearProjectApiMetadataSources(project.id);
+      const result = await clearProjectApiMetadataSources(projectId);
       setMetadataResetConfirmOpen(false);
       if (!result.ok) {
         setImportNotice({ open: true, message: `API 정보 파일 연결을 해제하지 못했습니다. (${result.error})` });
@@ -270,28 +143,45 @@ export default function ProjectPage({ projectSlug }: ProjectPageProps) {
     } finally {
       setMetadataAnalyzing(false);
     }
-  }, [project.id, metadataAnalyzing]);
+  }, [projectId, metadataAnalyzing]);
+
+  if (!project) {
+    return (
+      <div className="flex h-full min-h-0 w-full min-w-0 overflow-x-hidden">
+        <Navigation activeProjectSlug={null} />
+        <div id="app-main" className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden">
+          <div className="border-border-enabled bg-background-white border-b">
+            <div className="mx-auto w-full max-w-[1600px] px-6 pt-6">
+              <button
+                type="button"
+                onClick={() => {
+                  navigateApp("/");
+                }}
+                className="typo-caption-1 text-label-assistant hover:text-label-normal mb-1 w-fit cursor-pointer text-left transition-colors"
+              >
+                ← 홈으로 돌아가기
+              </button>
+            </div>
+            <Header variant="sub" title="더미 폴더" className="!pt-3" />
+          </div>
+          <div className="flex min-w-0 flex-1 items-center justify-center px-6 py-16">
+            <p className="typo-body-1-normal text-label-assistant text-center">등록된 더미 폴더가 없거나 찾을 수 없습니다. 홈에서 더미 폴더를 만들어 주세요.</p>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="flex h-full min-h-0 w-full min-w-0 overflow-x-hidden">
       <NoticeModal isOpen={importNotice.open} onClose={() => setImportNotice({ open: false, message: "" })} message={importNotice.message} anchorMain />
-      <ApiImportConflictModal
-        isOpen={Boolean(importConflict)}
-        fileNames={importConflict?.fileNames ?? []}
-        busy={importConflictBusy}
-        processingPolicy={importConflictPolicy}
-        onClose={() => {
-          if (!importConflictBusy) setImportConflict(null);
-        }}
-        onSelect={(policy) => void handleImportConflict(policy)}
-      />
       <ConfirmModal
         isOpen={metadataResetConfirmOpen}
         anchorMain
         title="API 정보 파일 연결을 해제할까요?"
         message={(
           <div className="space-y-2 text-left">
-            <p>이 프로젝트에서 API 이름과 설명을 분석할 때 사용한 파일 경로를 제거합니다.</p>
+            <p>이 더미 폴더에서 API 이름과 설명을 분석할 때 사용한 파일 경로를 제거합니다.</p>
             <p>현재 등록된 API와 더미 응답은 삭제하거나 변경하지 않습니다.</p>
           </div>
         )}
@@ -310,7 +200,7 @@ export default function ProjectPage({ projectSlug }: ProjectPageProps) {
         onRegistered={bumpList}
         initialEndpoint={editingEndpoint}
       />
-      <Navigation activeProjectSlug={currentProjectSlug} onNewProject={() => navigateApp("/")} />
+      <Navigation activeProjectSlug={currentProjectSlug} />
       <div id="app-main" className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden">
         <div className="border-border-enabled bg-background-white shrink-0 border-b">
           <div className="mx-auto w-full max-w-[1600px] px-6 pt-6">
@@ -334,7 +224,6 @@ export default function ProjectPage({ projectSlug }: ProjectPageProps) {
               <Btn
                 category="primary"
                 size="medium"
-                disabled={importInteractionLocked}
                 startIcon={<PlusIcon />}
                 onClick={() => {
                   setEditingEndpoint(null);
@@ -344,26 +233,12 @@ export default function ProjectPage({ projectSlug }: ProjectPageProps) {
               >
                 API 직접 등록
               </Btn>
-              <Btn
-                category="secondary"
-                variant
-                size="medium"
-                startIcon={<DownloadIcon className="h-5 w-5 shrink-0" />}
-                disabled={importInteractionLocked}
-                onClick={() => {
-                  void handleImportApiJson();
-                }}
-                width={180}
-              >
-                {apiImporting ? "가져오는 중..." : importConflictBusy ? "반영하는 중..." : "JSON 응답 가져오기"}
-              </Btn>
               <div ref={moreMenuRef} className="relative">
                 <Btn
                   category="secondary"
                   variant
                   size="medium"
                   width={112}
-                  disabled={importInteractionLocked}
                   onClick={() => setMoreMenuOpen((open) => !open)}
                 >
                   더보기 ···
@@ -394,18 +269,6 @@ export default function ProjectPage({ projectSlug }: ProjectPageProps) {
                       <span className="typo-body-2-normal text-label-normal block font-semibold">API 정보 파일 변경</span>
                       <span className="typo-caption-1 text-label-assistant mt-1 block">이름과 설명을 가져올 다른 모듈 파일을 선택합니다.</span>
                     </button>
-                    <button
-                      type="button"
-                      disabled={filteredEndpoints.length === 0}
-                      onClick={() => {
-                        setMoreMenuOpen(false);
-                        apiTableRef.current?.exportSelected();
-                      }}
-                      className="hover:bg-background-secondary-weak disabled:text-label-assistant w-full cursor-pointer px-4 py-3 text-left disabled:cursor-not-allowed disabled:opacity-50"
-                    >
-                      <span className="typo-body-2-normal text-label-normal block font-semibold">선택한 API 추출</span>
-                      <span className="typo-caption-1 text-label-assistant mt-1 block">테이블에서 선택한 API와 응답을 파일로 저장합니다.</span>
-                    </button>
                     <div className="border-border-week my-2 border-t" />
                     <button
                       type="button"
@@ -433,7 +296,6 @@ export default function ProjectPage({ projectSlug }: ProjectPageProps) {
                 <p className="typo-body-2-normal text-label-assistant shrink-0 py-10 text-center">검색과 일치하는 API가 없습니다.</p>
               ) : (
                 <ApiEndpointsTable
-                  ref={apiTableRef}
                   project={project}
                   endpoints={filteredEndpoints}
                   onListChange={bumpList}

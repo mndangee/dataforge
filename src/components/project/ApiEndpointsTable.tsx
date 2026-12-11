@@ -1,7 +1,7 @@
 "use client";
 
 // React
-import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 // Assets
 import EditIcon from "@/assets/svg/EditIcon";
@@ -9,20 +9,19 @@ import DeleteIcon from "@/assets/svg/DeleteIcon";
 import ExpandArrowIcon from "@/assets/svg/ExpandArrowIcon";
 
 // Components
-import type { checkBoxObjectType } from "@/components/common/CheckBox";
 import MethodTag from "@/components/common/MethodTag";
+import DropDown from "@/components/common/DropDown";
 import { ConfirmModal, NoticeModal } from "@/components/common/modals";
 import Table from "@/components/shared/Table";
 
 // Libs
+import { getApiDetailHref, getApiEditorHref } from "@/libs/projects/api-route";
+import { setStoredActiveApiResponse } from "@/libs/datadummy/api";
 import { navigateApp } from "@/libs/app-navigation";
-import { slugify } from "@/libs/datadummy/home";
 import {
-  buildApiEndpointsExportBundle,
   deleteProjectApiEndpoint,
   formatAddApiUserError,
   formatApiEndpointTableDate,
-  getAppProxyConfig,
   getSavedApiResponsesForProjectApi,
   persistMockActiveApiResponse,
   PROJECT_API_RESPONSES_CHANGED_EVENT,
@@ -30,7 +29,8 @@ import {
   sortApiEndpointsByModifiedAt,
 } from "@/libs/projects/store";
 import type { SavedApiResponseRow } from "@/libs/projects/store";
-import type { MockActiveApiResponseRef } from "@/types";
+import { activeResponseForDisplay } from "@/libs/projects/mock-selection";
+import { useMockSelectionConfig } from "@/libs/projects/use-mock-selection";
 
 // Types
 import type { ApiEndpoint } from "@/types";
@@ -38,41 +38,16 @@ import type { Project } from "@/types";
 import type { TableHeaderType } from "@/types/commonType";
 
 type HttpMethod = "GET" | "POST" | "PUT" | "DELETE" | "PATCH";
+type CreatedSortOption = { value: string; order: "asc" | "desc" };
+
+const CREATED_SORT_OPTIONS: CreatedSortOption[] = [
+  { value: "오래된 순", order: "asc" },
+  { value: "최근 생성 순", order: "desc" },
+];
 
 const apiHeaderRowClass = "typo-body-2-normal border-border-enabled bg-gray-50 text-label-normal flex min-h-12 items-center rounded-t-4 border-b font-semibold";
 
 const apiBodyRowClass = "items-center typo-body-2-normal border-b border-gray-100 text-label-normal flex min-h-14 max-h-none border-t-0 py-3 last:rounded-b-4 last:border-b-0";
-
-function safeExportFileBase(project: Project): string {
-  const raw = project.folderName?.trim() || slugify(project.name) || "project";
-  return raw.replace(/[<>:"/\\|?*\x00-\x1F]/g, "_").slice(0, 80) || "project";
-}
-
-function downloadJson(filename: string, data: unknown) {
-  const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json;charset=utf-8" });
-  downloadBlob(filename, blob);
-}
-
-function downloadBlob(filename: string, blob: Blob) {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  URL.revokeObjectURL(url);
-}
-
-function safeExportApiFileName(name: string): string {
-  const t = name.trim() || "api";
-  return t.replace(/[<>:"/\\|?*\x00-\x1F]/g, "_").slice(0, 160) || "api";
-}
-
-export type ApiEndpointsTableHandle = {
-  /** Checked rows only — JSON bundle download */
-  exportSelected: () => void;
-};
 
 interface ApiEndpointsTableProps {
   endpoints: ApiEndpoint[];
@@ -82,6 +57,7 @@ interface ApiEndpointsTableProps {
 }
 
 function buildHeader(params: {
+  projectId: string;
   onEdit: (row: ApiEndpoint) => void;
   requestDelete: (row: ApiEndpoint) => void;
   onModifiedSortClick: () => void;
@@ -110,7 +86,7 @@ function buildHeader(params: {
       cellClassName: "min-w-0 overflow-hidden",
       render: (row) => (
         <a
-          href={`/api/${encodeURIComponent(row.name || "")}`}
+          href={getApiDetailHref(params.projectId, row)}
           className="typo-body-2-normal hover:text-label-normal block max-w-full min-w-0 cursor-pointer truncate hover:underline"
           title={row.name || undefined}
         >
@@ -229,19 +205,18 @@ function buildHeader(params: {
   ];
 }
 
-const ApiEndpointsTable = forwardRef<ApiEndpointsTableHandle, ApiEndpointsTableProps>(function ApiEndpointsTable({ endpoints, project, onListChange, onEdit }, ref) {
+export default function ApiEndpointsTable({ endpoints, project, onListChange, onEdit }: ApiEndpointsTableProps) {
   const [deleteTarget, setDeleteTarget] = useState<ApiEndpoint | null>(null);
   const [deleteErrorOpen, setDeleteErrorOpen] = useState(false);
   const [deleteErrorMessage, setDeleteErrorMessage] = useState("");
   const [sortField, setSortField] = useState<"created" | "modified">("created");
   const [createdSort, setCreatedSort] = useState<"asc" | "desc">("asc");
   const [modifiedSort, setModifiedSort] = useState<"asc" | "desc">("desc");
-  const [checkState, setCheckState] = useState<checkBoxObjectType>({});
   const [noticeOpen, setNoticeOpen] = useState(false);
   const [noticeMessage, setNoticeMessage] = useState("");
   const [responsesTick, setResponsesTick] = useState(0);
   const [expandedApiId, setExpandedApiId] = useState<string | null>(null);
-  const [activeResponses, setActiveResponses] = useState<Record<string, MockActiveApiResponseRef>>({});
+  const config = useMockSelectionConfig();
   const [applyingResponseValue, setApplyingResponseValue] = useState<string | null>(null);
   const responseApplyInFlightRef = useRef(false);
 
@@ -258,32 +233,10 @@ const ApiEndpointsTable = forwardRef<ApiEndpointsTableHandle, ApiEndpointsTableP
     }
     setSortField("modified");
   }, [sortField]);
-  const sortedIdsKey = useMemo(() => sortedEndpoints.map((e) => e.id).join(","), [sortedEndpoints]);
-
-  useEffect(() => {
-    setCheckState((prev) => {
-      const next: checkBoxObjectType = {};
-      for (const e of sortedEndpoints) {
-        next[e.id] = prev[e.id] ?? false;
-      }
-      return next;
-    });
-  }, [sortedIdsKey]);
-
   useEffect(() => {
     const onResponsesChanged = () => setResponsesTick((tick) => tick + 1);
     window.addEventListener(PROJECT_API_RESPONSES_CHANGED_EVENT, onResponsesChanged);
     return () => window.removeEventListener(PROJECT_API_RESPONSES_CHANGED_EVENT, onResponsesChanged);
-  }, []);
-
-  useEffect(() => {
-    let cancelled = false;
-    void getAppProxyConfig().then((config) => {
-      if (!cancelled) setActiveResponses(config.mockActiveApiResponses ?? {});
-    }).catch(() => {});
-    return () => {
-      cancelled = true;
-    };
   }, []);
 
   const showNotice = useCallback((message: string) => {
@@ -291,47 +244,10 @@ const ApiEndpointsTable = forwardRef<ApiEndpointsTableHandle, ApiEndpointsTableP
     setNoticeOpen(true);
   }, []);
 
-  const onExportSelected = useCallback(() => {
-    void (async () => {
-      const selected = sortedEndpoints.filter((e) => checkState[e.id]);
-      if (selected.length === 0) {
-        showNotice("추출할 API를 테이블에서 선택해 주세요.");
-        return;
-      }
-      if (selected.length === 1) {
-        const bundle = buildApiEndpointsExportBundle(project, selected);
-        downloadJson(`${safeExportApiFileName(selected[0].name)}-export.json`, bundle);
-        return;
-      }
-      try {
-        const JSZip = (await import("jszip")).default;
-        const zip = new JSZip();
-        const used = new Set<string>();
-        for (const e of selected) {
-          const one = buildApiEndpointsExportBundle(project, [e]);
-          const base = safeExportApiFileName(e.name);
-          let fname = `${base}.json`;
-          let n = 1;
-          while (used.has(fname)) {
-            fname = `${base}-${n}.json`;
-            n += 1;
-          }
-          used.add(fname);
-          zip.file(fname, JSON.stringify(one, null, 2));
-        }
-        const blob = await zip.generateAsync({ type: "blob" });
-        downloadBlob(`${safeExportFileBase(project)}-apis-export.zip`, blob);
-      } catch {
-        showNotice("ZIP 파일을 만드는 중 오류가 발생했습니다.");
-      }
-    })();
-  }, [sortedEndpoints, checkState, project, showNotice]);
-
-  useImperativeHandle(ref, () => ({ exportSelected: onExportSelected }), [onExportSelected]);
-
   const header = useMemo(
     () =>
       buildHeader({
+        projectId: project.id,
         onEdit,
         requestDelete: (row) => setDeleteTarget(row),
         onModifiedSortClick: onModifiedHeaderClick,
@@ -344,9 +260,10 @@ const ApiEndpointsTable = forwardRef<ApiEndpointsTableHandle, ApiEndpointsTableP
     [onEdit, onModifiedHeaderClick, sortField, modifiedSort, project.id, responsesTick, expandedApiId],
   );
 
-  const renderExpandedResponses = useCallback((endpoint: ApiEndpoint) => {
+  const renderExpandedResponses = (endpoint: ApiEndpoint): React.JSX.Element | null => {
     if (expandedApiId !== endpoint.id) return null;
     const responses = getSavedApiResponsesForProjectApi(project.id, endpoint.name);
+    const activeValue = activeResponseForDisplay(config, { project, endpoint });
     const conditionMeta = responses.map((response, index) => {
       const entries = Object.entries(response.queryParams ?? {}).sort(([a], [b]) => a.localeCompare(b));
       return {
@@ -371,14 +288,13 @@ const ApiEndpointsTable = forwardRef<ApiEndpointsTableHandle, ApiEndpointsTableP
             <p className="typo-body-2-normal text-label-normal font-semibold">{endpoint.tran || endpoint.name} 응답 {responses.length}개</p>
             {rankedConditions.length > 0 ? <p className="typo-caption-1 text-label-assistant mt-1">쿼리 조건이 많은 응답부터 자동으로 선택됩니다.</p> : null}
           </div>
-          <button type="button" className="typo-caption-1 text-label-primary cursor-pointer hover:underline" onClick={() => navigateApp(`/api/${encodeURIComponent(endpoint.name)}`)}>
+          <button type="button" className="typo-caption-1 text-label-primary cursor-pointer hover:underline" onClick={() => navigateApp(getApiDetailHref(project.id, endpoint))}>
             API 상세 보기
           </button>
         </div>
         <div className="space-y-2">
           {responses.map((response) => {
-            const active = activeResponses[endpoint.name] ?? activeResponses[endpoint.tran];
-            const isActive = active?.responseValue === response.value;
+            const isActive = activeValue === response.value;
             const queryText = Object.entries(response.queryParams ?? {}).map(([key, value]) => `${key}=${value}`).join(" · ");
             const conditionCount = Object.keys(response.queryParams ?? {}).length;
             const signature = Object.entries(response.queryParams ?? {}).sort(([a], [b]) => a.localeCompare(b)).map(([key, value]) => `${key}=${value}`).join("&");
@@ -418,13 +334,12 @@ const ApiEndpointsTable = forwardRef<ApiEndpointsTableHandle, ApiEndpointsTableP
                         responseApplyInFlightRef.current = true;
                         setApplyingResponseValue(response.value);
                         try {
-                          const applied = await persistMockActiveApiResponse(endpoint.name, { responseValue: response.value, editorType: response.editorType }, { alsoKeys: endpoint.tran && endpoint.tran !== endpoint.name ? [endpoint.tran] : [] });
+                          const applied = await persistMockActiveApiResponse({ project, endpoint }, response.value);
                           if (!applied.ok) {
                             showNotice(`응답을 적용하지 못했습니다. (${applied.error})`);
                             return;
                           }
-                          const next = { responseValue: response.value, editorType: response.editorType };
-                          setActiveResponses((current) => ({ ...current, [endpoint.name]: next, ...(endpoint.tran ? { [endpoint.tran]: next } : {}) }));
+                          setStoredActiveApiResponse({ project, endpoint }, response.value);
                         } finally {
                           responseApplyInFlightRef.current = false;
                           setApplyingResponseValue(null);
@@ -435,7 +350,7 @@ const ApiEndpointsTable = forwardRef<ApiEndpointsTableHandle, ApiEndpointsTableP
                     {applyingResponseValue === response.value ? "적용 중" : "응답으로 사용"}
                   </button>
                 )}
-                <button type="button" className="typo-caption-1 text-label-assistant cursor-pointer hover:underline" onClick={() => navigateApp(`/api/json?state=edit&apiName=${encodeURIComponent(endpoint.name)}&type=${response.editorType}&responseValue=${encodeURIComponent(response.value)}`)}>
+                <button type="button" className="typo-caption-1 text-label-assistant cursor-pointer hover:underline" onClick={() => navigateApp(getApiEditorHref(project.id, endpoint, response.editorType, response.value))}>
                   상세 보기
                 </button>
               </div>
@@ -444,7 +359,7 @@ const ApiEndpointsTable = forwardRef<ApiEndpointsTableHandle, ApiEndpointsTableP
         </div>
       </div>
     );
-  }, [activeResponses, applyingResponseValue, expandedApiId, project.id]);
+  };
 
   return (
     <>
@@ -474,20 +389,20 @@ const ApiEndpointsTable = forwardRef<ApiEndpointsTableHandle, ApiEndpointsTableP
 
       <div className="w-full min-w-0">
         <div className="mb-3 flex flex-wrap items-center gap-3">
-          <label className="typo-body-2-normal text-label-normal flex flex-wrap items-center gap-2">
-            <span className="text-label-assistant shrink-0">생성일 기준</span>
-            <select
-              value={createdSort}
-              onChange={(e) => {
-                setSortField("created");
-                setCreatedSort(e.target.value === "desc" ? "desc" : "asc");
-              }}
-              className="typo-body-2-normal border-border-enabled text-label-normal rounded-3 bg-background-white border px-3 py-2 outline-none focus:border-gray-400"
-            >
-              <option value="asc">오래된 순</option>
-              <option value="desc">최근 생성 순</option>
-            </select>
-          </label>
+          <DropDown
+            label="생성일 기준"
+            labelPosition="horizon"
+            size="medium"
+            width={180}
+            data={CREATED_SORT_OPTIONS}
+            checkedData={CREATED_SORT_OPTIONS.find((option) => option.order === createdSort) ?? CREATED_SORT_OPTIONS[0]}
+            setCheckedData={(next: React.SetStateAction<CreatedSortOption>) => {
+              const current = CREATED_SORT_OPTIONS.find((option) => option.order === createdSort) ?? CREATED_SORT_OPTIONS[0];
+              const selected = typeof next === "function" ? next(current) : next;
+              setSortField("created");
+              setCreatedSort(selected.order);
+            }}
+          />
         </div>
 
         <div className="rounded-4 border-border-enabled bg-background-white ds-scrollbar-none max-h-[min(65vh,720px)] overflow-auto overscroll-y-contain border">
@@ -495,10 +410,6 @@ const ApiEndpointsTable = forwardRef<ApiEndpointsTableHandle, ApiEndpointsTableP
             className="w-full min-w-[980px]"
             header={header}
             data={sortedEndpoints}
-            hasCheckBox
-            getCheckBoxRowValue={(row) => row.id}
-            checkBoxStateList={checkState}
-            setCheckBoxStateList={setCheckState}
             headerRowClassName={apiHeaderRowClass}
             bodyRowClassName={apiBodyRowClass}
             stickyHeader
@@ -508,6 +419,4 @@ const ApiEndpointsTable = forwardRef<ApiEndpointsTableHandle, ApiEndpointsTableP
       </div>
     </>
   );
-});
-
-export default ApiEndpointsTable;
+}

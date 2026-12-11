@@ -138,7 +138,7 @@ export default function RegisterApiModal({ isOpen, onClose, project, onRegistere
       <Modal isOpen={isOpen} onClose={handleClose} size="medium" showCloseBtn anchorMain>
         <div className="px-8 pt-12 pb-8">
           <h2 className="typo-title-3 text-label-normal font-bold">{isEdit ? "API 수정" : "API 등록"}</h2>
-          <p className="typo-body-2-normal text-label-assistant mt-2">표시된 필수 항목을 입력하면 프로젝트 폴더의 apis/index.json에 반영됩니다.</p>
+          <p className="typo-body-2-normal text-label-assistant mt-2">표시된 필수 항목을 입력하면 더미 폴더의 API 목록에 반영됩니다.</p>
 
           <div className="mt-8 space-y-6">
             <div className="flex flex-row items-start gap-4">

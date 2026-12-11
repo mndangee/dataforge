@@ -1,7 +1,7 @@
 {
-  "name": "dataforge",
-  "version": "0.5.2",
-  "description": "로컬 API 더미 응답을 관리하고 제공하는 DataForge 데스크톱 앱",
+  "name": "dummybridge",
+  "version": "0.6.0",
+  "description": "로컬 API 더미 응답을 관리하고 제공하는 DummyBridge 데스크톱 앱",
   "license": "UNLICENSED",
   "engines": {
     "node": ">=24 <25"
@@ -19,6 +19,9 @@
   "scripts": {
     "format": "prettier --write .",
     "lint": "eslint --cache .",
+    "test:api-navigation": "npm run build && node scripts/test-api-navigation.mjs",
+    "test:migration": "npm run build && node scripts/test-profile-migration.mjs",
+    "test:folder-import": "npm run build && node scripts/test-folder-import.mjs",
     "typecheck:node": "tsc --noEmit -p tsconfig.node.json --composite false",
     "typecheck:web": "tsc --noEmit -p tsconfig.web.json --composite false",
     "typecheck": "npm run typecheck:node && npm run typecheck:web",
@@ -49,8 +52,6 @@
   },
   "dependencies": {
     "@electron-toolkit/utils": "^4.0.0",
-    "adm-zip": "0.6.1",
-    "jszip": "3.10.2",
     "react-textarea-autosize": "^8.5.9"
   },
   "devDependencies": {
@@ -58,14 +59,13 @@
     "@electron-toolkit/eslint-config-ts": "^3.1.0",
     "@electron-toolkit/tsconfig": "^2.0.0",
     "@tailwindcss/vite": "^4.2.1",
-    "@types/adm-zip": "^0.5.8",
     "@types/node": "^22.19.1",
     "@types/react": "^19.2.7",
     "@types/react-dom": "^19.2.3",
     "@vitejs/plugin-react": "^5.1.1",
     "autoprefixer": "^10.4.24",
     "electron": "45.4.1",
-    "electron-builder": "26.18.0",
+    "electron-builder": "^26.18.1",
     "electron-vite": "^5.0.0",
     "eslint": "^9.39.1",
     "eslint-plugin-react": "^7.37.5",
@@ -81,6 +81,11 @@
     "vite": "^7.2.6"
   },
   "overrides": {
-    "minimatch": "11.0.1"
+    "@electron/asar": "4.3.4",
+    "@electron/universal": "3.0.6",
+    "glob": "15.0.3",
+    "minimatch": "11.0.12",
+    "rimraf": "6.1.4",
+    "tar": "8.1.7"
   }
 }

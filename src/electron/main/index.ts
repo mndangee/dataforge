@@ -1,7 +1,6 @@
-/// <reference path="./vite-env.d.ts" />
 import { app, shell, BrowserWindow, ipcMain } from "electron";
-import { access, cp, mkdir, writeFile } from "fs/promises";
 import { join } from "path";
+import { migrateLegacyUserData } from "./legacy-user-data";
 import { electronApp, optimizer, is } from "@electron-toolkit/utils";
 
 import {
@@ -21,31 +20,6 @@ let startupInitialization: Promise<void> = Promise.resolve();
 let mainWindow: BrowserWindow | null = null;
 let startupWindow: BrowserWindow | null = null;
 const hasSingleInstanceLock = app.requestSingleInstanceLock();
-
-async function migrateLegacyUserData(): Promise<void> {
-  const currentUserData = app.getPath("userData");
-  const legacyUserData = join(app.getPath("appData"), "proxy");
-  const migrationMarker = join(currentUserData, ".legacy-proxy-data-migrated");
-
-  try {
-    await access(migrationMarker);
-    return;
-  } catch {
-    // 이전 완료 표시가 없으면 기존 DataForge 데이터를 덮어쓰지 않는 범위에서 병합합니다.
-  }
-
-  try {
-    await access(legacyUserData);
-    await mkdir(currentUserData, { recursive: true });
-    await cp(legacyUserData, currentUserData, { recursive: true, force: false, errorOnExist: false });
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code !== "ENOENT") console.error("[user-data] legacy data migration failed:", error);
-  } finally {
-    await mkdir(currentUserData, { recursive: true });
-    await writeFile(migrationMarker, new Date().toISOString(), "utf-8").catch(() => undefined);
-  }
-}
 
 const STARTUP_SCREEN_HTML = `<!doctype html>
 <html lang="ko">
@@ -80,7 +54,7 @@ const STARTUP_SCREEN_HTML = `<!doctype html>
   </head>
   <body>
     <main role="status" aria-live="polite">
-      <div class="brand">DataForge</div>
+      <div class="brand">DummyBridge</div>
       <div class="status"><span class="spinner" aria-hidden="true"></span><span>프로그램을 준비하고 있습니다</span></div>
     </main>
   </body>
@@ -95,7 +69,8 @@ function isAllowedExternalUrl(rawUrl: string): boolean {
   }
 }
 
-function createWindow(): void {
+function createStartupWindow(): void {
+  if (startupWindow && !startupWindow.isDestroyed()) return;
   startupWindow = new BrowserWindow({
     width: 360,
     height: 220,
@@ -112,7 +87,10 @@ function createWindow(): void {
   });
   startupWindow.once("ready-to-show", () => startupWindow?.show());
   void startupWindow.loadURL(`data:text/html;charset=UTF-8,${encodeURIComponent(STARTUP_SCREEN_HTML)}`);
+}
 
+function createWindow(): void {
+  createStartupWindow();
   // 메인 화면은 렌더링을 마친 뒤 표시해 시작 중 흰 화면이 노출되지 않게 합니다.
   mainWindow = new BrowserWindow({
     width: 1920,
@@ -188,9 +166,13 @@ if (!hasSingleInstanceLock) {
   });
 
   app.whenReady().then(async () => {
-  await migrateLegacyUserData();
+    // 브라우저 저장소가 준비되면 로딩 창을 띄우고 더미 폴더를 이전합니다.
+    await migrateLegacyUserData(app.getPath("appData"), app.getPath("userData"), createStartupWindow).catch((error) => {
+      console.error("[user-data] legacy data migration failed:", error);
+      startupRecoveryNotice = { type: "error", message: "기존 데이터 이전을 마치지 못했습니다. 원본은 보관되어 있으며 다음 실행에서 이전을 다시 시도합니다." };
+    });
   // Set app user model id for windows
-  electronApp.setAppUserModelId("io.github.mndangee.dataforge");
+  electronApp.setAppUserModelId("io.github.mndangee.dummybridge");
 
   // Default open or close DevTools by F12 in development
   // and ignore CommandOrControl + R in production.
@@ -225,10 +207,10 @@ if (!hasSingleInstanceLock) {
           console.error("[startup-recovery]", crashRecovery.error);
           startupRecoveryNotice = {
             type: "error",
-            message: `프로젝트 서버를 자동으로 복구하지 못했습니다.\n\n${crashRecovery.error}\n\n연결 설정에서 서버 폴더와 실행 방법을 확인한 뒤 다시 연결해 주세요.`,
+            message: `실제 서버를 자동으로 복구하지 못했습니다.\n\n${crashRecovery.error}\n\n연결 설정에서 서버 폴더와 실행 방법을 확인한 뒤 다시 연결해 주세요.`,
           };
         } else {
-          startupRecoveryNotice = { type: "success", message: "이전에 전환했던 프로젝트 서버를 원래 포트로 복구했습니다." };
+          startupRecoveryNotice = { type: "success", message: "이전에 전환했던 실제 서버를 원래 포트로 복구했습니다." };
         }
       } else {
         await applyMockProxyFromConfig();
@@ -268,7 +250,7 @@ app.on("before-quit", (event) => {
 
   void (async () => {
     try {
-      // 원래 포트를 복구하기 전에 DataForge가 점유한 포트와 관리 서버를 모두 정리한다.
+      // 원래 포트를 복구하기 전에 DummyBridge가 점유한 포트와 관리 서버를 모두 정리한다.
       await stopInterceptGatewayServer();
       await stopMockProxyServer();
       await flushProxyRequestHistory();

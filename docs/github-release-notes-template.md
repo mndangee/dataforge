@@ -1,7 +1,6 @@
 # GitHub Release 설명문 템플릿
 
-앱 버전은 **`package.json`의 `version`**과 맞추고, Git 태그는 **`v` + 동일 번호**(예: `v0.1.0`)를 권장합니다.  
-정식 1.0 전 **베타·프리뷰**는 보통 **`0.1.0`부터** 시작합니다(현재 저장소도 `0.1.0`).
+앱 버전은 `package.json`의 `version`과 맞추고 Git 태그에는 같은 버전 앞에 `v`를 붙입니다.
 
 아래 블록을 복사해 Releases → **Describe this release**에 붙여 넣고, `vX.Y.Z`·날짜·체크리스트만 바꿔 쓰면 됩니다.
 
@@ -11,14 +10,14 @@
 
 ### 한 줄 요약
 
-DataForge 데스크톱 빌드 — 로컬 모의 API·더미 응답 연결·프로젝트 서버 자동 실행 포함.
+DummyBridge 데스크톱 빌드 — 로컬 모의 API·더미 응답 연결·프로젝트 서버 자동 실행 포함.
 
 ### 포함 파일 (Assets)
 
 | 파일 | 설명 |
 |------|------|
-| `DataForge-X.Y.Z-windows-x64.exe` | Windows x64 포터블 실행 파일 |
-| `DataForge-arm64-macos.zip` | macOS Apple Silicon용 앱과 `open.mac.command` |
+| `DummyBridge-X.Y.Z-windows-x64.exe` | Windows x64 포터블 실행 파일 |
+| `DummyBridge-arm64-macos.zip` | macOS Apple Silicon용 앱과 `open.mac.command` |
 
 두 파일을 모두 첨부해야 릴리즈가 완료됩니다. 실제 파일명이 다르면 표도 함께 수정하세요.
 
@@ -35,8 +34,8 @@ DataForge 데스크톱 빌드 — 로컬 모의 API·더미 응답 연결·프�
 
 ### 문서
 
-- [README](https://github.com/mndangee/dataforge/blob/main/README.md) — 설치·빌드·다운로드 표
-- [프로젝트 전체 동작 가이드](https://github.com/mndangee/dataforge/blob/main/docs/project-full-flow-usage.md)
+- [README](https://github.com/mndangee/dataforge/blob/master/README.md) — 설치·빌드·다운로드 표
+- [프로젝트 전체 동작 가이드](https://github.com/mndangee/dataforge/blob/master/docs/project-full-flow-usage.md)
 
 ### Node 관련 (사용자 안내)
 
@@ -69,7 +68,7 @@ npm run build:release
 - 수정: …
 - 문서: …
 
-**Assets:** macOS `DataForge-arm64-macos.zip`, Windows `DataForge-X.Y.Z-windows-x64.exe`
+**Assets:** macOS `DummyBridge-arm64-macos.zip`, Windows `DummyBridge-X.Y.Z-windows-x64.exe`
 
 **문서:** README · docs/project-full-flow-usage.md
 ```

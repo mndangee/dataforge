@@ -107,7 +107,7 @@ export async function prepareProxyPortTakeover(
     item.cwd ? `폴더: ${item.cwd}` : "폴더: 확인할 수 없음",
     item.command ? `명령: ${item.command}` : "명령: 확인할 수 없음",
   ].join("\n")).join("\n\n");
-  const detail = `${details}\n\n설정한 프로젝트 폴더: ${configuredWorkdir}\n\n종료 후 DataForge가 이 서버를 실제 서버 포트에서 다시 실행합니다. 저장하지 않은 서버 작업이 있다면 취소하세요.`;
+  const detail = `${details}\n\n설정한 실제 서버 폴더: ${configuredWorkdir}\n\n종료 후 DummyBridge가 이 서버를 실제 서버 포트에서 다시 실행합니다. 저장하지 않은 서버 작업이 있다면 취소하세요.`;
   if (!confirmed) return { ok: false, error: "confirmation-required", port, detail };
 
   try {

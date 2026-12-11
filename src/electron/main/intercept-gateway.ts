@@ -2,8 +2,13 @@ import http from "node:http";
 import { request as httpRequest } from "node:http";
 import { promises as fs } from "node:fs";
 import { join } from "node:path";
+import { performance } from "node:perf_hooks";
+import { finished } from "node:stream";
 
 import { app } from "electron";
+import { readRequestKeys } from "./request-tran-id";
+import { isApiIdentity, type ApiIdentity } from "../../libs/projects/api-identity";
+import type { ProxyRequestRecord } from "../../types/proxy-request";
 
 import { applyUpstreamSpawnFromConfig, stopUpstreamSpawn } from "./upstream-spawn";
 import {
@@ -18,21 +23,7 @@ let gatewayListenPort: number | null = null;
 let gatewayLastError: string | undefined;
 
 export type InterceptGatewayStatus = { listening: boolean; port: number | null; lastError?: string };
-export type ProxyRequestRecord = {
-  id: string;
-  timestamp: string;
-  method: string;
-  path: string;
-  result: "mock" | "upstream" | "error";
-  statusCode: number;
-  durationMs: number;
-  tranId?: string;
-  responseLabel?: string;
-  apiName?: string;
-  responseValue?: string;
-  editorType?: "default" | "test" | "error";
-  error?: string;
-};
+export const MOCK_API_SOURCE_HEADER = "x-dummybridge-api-source";
 
 const recentRequests: ProxyRequestRecord[] = [];
 const RECENT_REQUEST_LIMIT = 100;
@@ -109,24 +100,37 @@ function isPostApiRequest(req: http.IncomingMessage): boolean {
   }
 }
 
-function recordRequest(
-  req: http.IncomingMessage,
-  startedAt: number,
-  data: Omit<ProxyRequestRecord, "id" | "timestamp" | "method" | "path" | "durationMs">,
-): void {
-  if (!isPostApiRequest(req)) return;
-  requestSequence += 1;
-  recentRequests.unshift({
-    id: `${Date.now()}-${requestSequence}`,
-    timestamp: new Date().toISOString(),
-    method: (req.method ?? "GET").toUpperCase(),
-    path: req.url ?? "/",
-    durationMs: Math.max(0, Date.now() - startedAt),
-    ...data,
+type RequestOutcome = Omit<ProxyRequestRecord, "id" | "timestamp" | "method" | "path" | "durationMs" | "statusCode">;
+type SetRequestOutcome = (outcome: RequestOutcome) => void;
+
+function trackRequest(req: http.IncomingMessage, res: http.ServerResponse): SetRequestOutcome {
+  if (!isPostApiRequest(req)) return () => undefined;
+  const startedAt = performance.now();
+  let outcome: RequestOutcome = { result: "error" };
+
+  const stopTracking = finished(res, { readable: false }, (error) => {
+    stopTracking();
+    const durationMs = Math.round(performance.now() - startedAt);
+    const timestamp = new Date();
+    requestSequence += 1;
+    recentRequests.unshift({
+      ...outcome,
+      id: `${timestamp.getTime()}-${requestSequence}`,
+      timestamp: timestamp.toISOString(),
+      method: "POST",
+      path: req.url ?? "/",
+      // 헤더를 보내기 전에 클라이언트가 연결을 닫으면 기록에만 499를 사용한다.
+      statusCode: res.headersSent ? res.statusCode : 499,
+      durationMs,
+      ...(error ? { result: "error", error: outcome.error ?? "응답을 모두 보내기 전에 연결이 끊겼습니다." } : {}),
+    });
+    const pruned = pruneRecentRequests(recentRequests);
+    recentRequests.splice(0, recentRequests.length, ...pruned);
+    queueRecentRequestHistoryWrite();
   });
-  const pruned = pruneRecentRequests(recentRequests);
-  recentRequests.splice(0, recentRequests.length, ...pruned);
-  queueRecentRequestHistoryWrite();
+  return (next) => {
+    outcome = next;
+  };
 }
 
 export function getRecentProxyRequests(): ProxyRequestRecord[] {
@@ -137,76 +141,6 @@ export async function clearRecentProxyRequests(): Promise<void> {
   recentRequests.splice(0, recentRequests.length);
   queueRecentRequestHistoryWrite();
   await flushProxyRequestHistory();
-}
-
-function tranIdFromValue(value: unknown): string | null {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-  const row = value as Record<string, unknown>;
-  const direct = typeof row.tranId === "string" ? row.tranId.trim() : "";
-  if (direct) return direct;
-  for (const key of ["header", "requestMessage", "request", "data"]) {
-    let nested = row[key];
-    if (typeof nested === "string") {
-      try { nested = JSON.parse(nested) as unknown; } catch { continue; }
-    }
-    const found = tranIdFromValue(nested);
-    if (found) return found;
-  }
-  return null;
-}
-
-function extractTranId(req: http.IncomingMessage, body: Buffer): string | undefined {
-  const headerValue = req.headers["x-tran-id"] ?? req.headers["tranid"];
-  const headerTranId = Array.isArray(headerValue) ? headerValue[0]?.trim() : headerValue?.trim();
-  if (headerTranId) return headerTranId;
-  const transactionHeaderValue = req.headers["header"];
-  const transactionHeader = Array.isArray(transactionHeaderValue) ? transactionHeaderValue[0] : transactionHeaderValue;
-  if (transactionHeader) {
-    try {
-      const found = tranIdFromValue(JSON.parse(transactionHeader) as unknown);
-      if (found) return found;
-    } catch {
-      // 일반 HTTP 헤더라면 다른 위치도 계속 확인한다.
-    }
-  }
-  try {
-    const url = new URL(req.url ?? "/", "http://127.0.0.1");
-    const fromQuery = url.searchParams.get("tranId")?.trim();
-    if (fromQuery) return fromQuery;
-    const fromPath = /^\/vd\/data\/([^/]+?)\.do$/i.exec(url.pathname)?.[1]?.trim();
-    if (fromPath) return fromPath;
-  } catch {
-    // 본문 확인을 계속한다.
-  }
-  const raw = body.toString("utf8").trim();
-  if (!raw) return undefined;
-  try {
-    const found = tranIdFromValue(JSON.parse(raw) as unknown);
-    if (found) return found;
-  } catch {
-    // form-urlencoded 형식도 확인한다.
-  }
-  try {
-    const params = new URLSearchParams(raw);
-    const direct = params.get("tranId")?.trim();
-    if (direct) return direct;
-    const header = params.get("header");
-    if (header) return tranIdFromValue(JSON.parse(header) as unknown) ?? undefined;
-  } catch {
-    // 알 수 없는 본문 형식은 기록에서 생략한다.
-  }
-  const contentType = typeof req.headers["content-type"] === "string" ? req.headers["content-type"] : "";
-  if (contentType.toLowerCase().includes("multipart/form-data")) {
-    const headerPart = /name=["']header["'][^\r\n]*\r?\n(?:[^\r\n]*\r?\n)*?\r?\n([^\r\n]+)/i.exec(raw)?.[1]?.trim();
-    if (headerPart) {
-      try {
-        return tranIdFromValue(JSON.parse(headerPart) as unknown) ?? undefined;
-      } catch {
-        // 손상되거나 알 수 없는 multipart 값은 생략한다.
-      }
-    }
-  }
-  return undefined;
 }
 
 export function getInterceptGatewayStatus(): InterceptGatewayStatus {
@@ -242,7 +176,7 @@ function fetchMockResponse(
 ): Promise<MockServerResponse | null> {
   const headers = { ...clientReq.headers } as Record<string, string | string[] | undefined>;
   headers.host = `127.0.0.1:${mockPort}`;
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const req = httpRequest(
       {
         hostname: "127.0.0.1",
@@ -254,6 +188,7 @@ function fetchMockResponse(
       (pres) => {
         const chunks: Buffer[] = [];
         pres.on("data", (c) => chunks.push(Buffer.from(c)));
+        pres.once("error", reject);
         pres.on("end", () => {
           resolve({
             statusCode: pres.statusCode ?? 502,
@@ -269,9 +204,16 @@ function fetchMockResponse(
   });
 }
 
-function shouldTryMock(method: string): boolean {
-  const m = method.toUpperCase();
-  return m === "GET" || m === "POST" || m === "PUT" || m === "PATCH" || m === "DELETE";
+function shouldTryMock(req: http.IncomingMessage): boolean {
+  const method = req.method ?? "GET";
+  if (method !== "GET") return ["OPTIONS", "POST", "PUT", "PATCH", "DELETE"].includes(method);
+
+  // GET 본문은 조회 키로 쓰지 않는다. 두 응답 형식 모두에서 키가 없는 정적 파일은 바로 전달한다.
+  const url = URL.parse(req.url ?? "/", "http://127.0.0.1");
+  if (!url || /^\/+(?:api|mock)(?:\/|$)/.test(url.pathname) || /\.do\/?$/i.test(url.pathname)) return true;
+  if (["x-mock-key", "x-tran-id", "tranid", "header"].some((key) => req.headers[key] !== undefined)) return true;
+  const referer = req.headers.referer ? URL.parse(req.headers.referer) : null;
+  return ["mockKey", "key", "tranId"].some((key) => url.searchParams.has(key) || referer?.searchParams.has(key));
 }
 
 function forwardToUpstream(
@@ -279,15 +221,21 @@ function forwardToUpstream(
   clientRes: http.ServerResponse,
   body: Buffer,
   upstreamPort: number,
-  startedAt: number,
+  setOutcome: SetRequestOutcome,
   tranId?: string,
+  selection?: { apiName?: string; candidateFolders: Array<{ folderName: string; name: string }> },
 ): void {
   const headers = { ...clientReq.headers } as Record<string, string | string[] | undefined>;
   headers.host = `127.0.0.1:${upstreamPort}`;
-  // 업스트림이 dummy.server.js(7777)이고, 거기서 다시 DataForge 게이트웨이로 요청을 전달하는 경우
+  // 업스트림이 dummy.server.js(7777)이고, 거기서 다시 DummyBridge 게이트웨이로 요청을 전달하는 경우
   // 무한 루프를 막기 위해 "업스트림에서는 다시 전달하지 말라"는 힌트를 준다.
   headers["x-dataforge-bypass"] = "1";
 
+  const details = {
+    ...(tranId ? { tranId } : {}),
+    ...(selection ? { selectionRequired: true, candidateFolders: selection.candidateFolders, apiName: selection.apiName } : {}),
+  };
+  setOutcome({ result: "upstream", ...details });
   const p = httpRequest(
     {
       hostname: "127.0.0.1",
@@ -297,18 +245,44 @@ function forwardToUpstream(
       headers,
     },
     (pres) => {
-      recordRequest(clientReq, startedAt, { result: "upstream", statusCode: pres.statusCode ?? 502, ...(tranId ? { tranId } : {}) });
+      pres.once("error", () => clientRes.destroy());
       clientRes.writeHead(pres.statusCode ?? 502, pres.headers);
       pres.pipe(clientRes);
     },
   );
+  clientRes.once("close", () => {
+    if (!clientRes.writableFinished) p.destroy();
+  });
   p.on("error", (err) => {
-    recordRequest(clientReq, startedAt, { result: "error", statusCode: 502, error: err?.message ?? "프로젝트 서버에 연결할 수 없습니다.", ...(tranId ? { tranId } : {}) });
+    if (clientRes.destroyed) return;
+    setOutcome({ result: "error", error: err.message, ...details });
+    if (clientRes.headersSent) {
+      clientRes.destroy();
+      return;
+    }
     clientRes.writeHead(502, { "Content-Type": "text/plain; charset=utf-8" });
-    clientRes.end(err?.message ?? "upstream unreachable");
+    clientRes.end(err.message);
   });
   if (body.length > 0) p.write(body);
   p.end();
+}
+
+function takeMockHeader(headers: http.IncomingHttpHeaders, key: string): string | undefined {
+  const raw = headers[key];
+  delete headers[key];
+  const value = Array.isArray(raw) ? raw[0] : raw;
+  if (value === undefined) return undefined;
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+function takeMockMetadata(headers: http.IncomingHttpHeaders, suffix: string): string | undefined {
+  const current = takeMockHeader(headers, `x-dummybridge-${suffix}`);
+  const legacy = takeMockHeader(headers, `x-dataforge-${suffix}`);
+  return current ?? legacy;
 }
 
 async function handleInterceptClient(
@@ -317,8 +291,8 @@ async function handleInterceptClient(
   mockEnabled: boolean,
   mockPort: number,
   upstreamPort: number,
+  setOutcome: SetRequestOutcome,
 ): Promise<void> {
-  const startedAt = Date.now();
   const body =
     clientReq.method === "GET" || clientReq.method === "HEAD"
       ? Buffer.alloc(0)
@@ -328,44 +302,61 @@ async function handleInterceptClient(
           clientReq.on("end", () => resolve(Buffer.concat(chunks)));
           clientReq.on("error", reject);
         });
-  const tranId = extractTranId(clientReq, body);
+  const mock = mockEnabled && shouldTryMock(clientReq) ? await fetchMockResponse(clientReq, body, mockPort) : null;
+  const responseHeaders = { ...mock?.headers };
+  let tranId = takeMockMetadata(responseHeaders, "tran-id");
+  if (tranId === undefined && isPostApiRequest(clientReq)) {
+    const url = URL.parse(clientReq.url ?? "/", "http://127.0.0.1");
+    tranId = (await readRequestKeys(clientReq.headers, url, body)).tranId;
+  }
+  if (clientRes.destroyed) return;
+  let selection: { apiName?: string; candidateFolders: Array<{ folderName: string; name: string }> } | undefined;
 
-  const shouldAskMock = clientReq.method === "OPTIONS" || shouldTryMock(clientReq.method ?? "GET");
-  if (mockEnabled && shouldAskMock) {
-    const mock = await fetchMockResponse(clientReq, body, mockPort);
-    // 404는 저장된 mock이 없다는 뜻이므로 업스트림으로 넘기고, 그 외 결과는 그대로 반환합니다.
-    if (mock && mock.statusCode !== 404) {
-      const responseLabelRaw = mock.headers["x-dataforge-response-label"];
-      const encodedResponseLabel = Array.isArray(responseLabelRaw) ? responseLabelRaw[0] : responseLabelRaw;
-      const responseValueRaw = mock.headers["x-dataforge-response-value"];
-      const encodedResponseValue = Array.isArray(responseValueRaw) ? responseValueRaw[0] : responseValueRaw;
-      const apiNameRaw = mock.headers["x-dataforge-api-name"];
-      const encodedApiName = Array.isArray(apiNameRaw) ? apiNameRaw[0] : apiNameRaw;
-      const editorTypeRaw = mock.headers["x-dataforge-editor-type"];
-      const rawEditorType = Array.isArray(editorTypeRaw) ? editorTypeRaw[0] : editorTypeRaw;
-      const editorType = rawEditorType === "test" || rawEditorType === "error" ? rawEditorType : "default";
-      let responseLabel = encodedResponseLabel;
-      let responseValue = encodedResponseValue;
-      let apiName = encodedApiName;
+  if (mock) {
+    if (mock.statusCode === 404 && takeMockMetadata(responseHeaders, "selection-required") === "1") {
+      const folders = takeMockMetadata(responseHeaders, "candidate-folders");
+      const apiName = takeMockMetadata(responseHeaders, "api-name");
       try {
-        if (encodedResponseLabel) responseLabel = decodeURIComponent(encodedResponseLabel);
-        if (encodedResponseValue) responseValue = decodeURIComponent(encodedResponseValue);
-        if (encodedApiName) apiName = decodeURIComponent(encodedApiName);
+        const parsed: unknown = JSON.parse(folders ?? "[]");
+        const candidateFolders = Array.isArray(parsed)
+          ? parsed.flatMap((item) => {
+              if (!item || typeof item !== "object") return [];
+              const row = item as { folderName?: unknown; name?: unknown };
+              const folderName = typeof row.folderName === "string" ? row.folderName.trim() : "";
+              const name = typeof row.name === "string" ? row.name.trim() : folderName;
+              return folderName ? [{ folderName, name: name || folderName }] : [];
+            })
+          : [];
+        if (candidateFolders.length > 1) selection = { candidateFolders, ...(apiName ? { apiName } : {}) };
       } catch {
-        // 이전 버전 또는 외부 모의 서버가 보낸 일반 문자열은 그대로 표시한다.
+        // 손상된 선택 정보는 일반적인 더미 미일치 요청으로 처리한다.
       }
-      const responseHeaders = { ...mock.headers };
-      delete responseHeaders["x-dataforge-response-label"];
-      delete responseHeaders["x-dataforge-response-value"];
-      delete responseHeaders["x-dataforge-api-name"];
-      delete responseHeaders["x-dataforge-editor-type"];
-      recordRequest(clientReq, startedAt, {
+    }
+    // 404는 저장된 mock이 없다는 뜻이므로 업스트림으로 넘기고, 그 외 결과는 그대로 반환합니다.
+    if (mock.statusCode !== 404) {
+      const responseLabel = takeMockMetadata(responseHeaders, "response-label");
+      const responseValue = takeMockMetadata(responseHeaders, "response-value");
+      const apiName = takeMockMetadata(responseHeaders, "api-name");
+      const rawType = takeMockMetadata(responseHeaders, "editor-type");
+      const editorType = rawType === "test" || rawType === "error" ? rawType : "default";
+      const sourceHeader = takeMockHeader(responseHeaders, MOCK_API_SOURCE_HEADER);
+      let apiSource: ApiIdentity | null | undefined;
+      if (sourceHeader !== undefined) {
+        apiSource = null;
+        try {
+          const source: unknown = JSON.parse(sourceHeader);
+          if (isApiIdentity(source)) apiSource = source;
+        } catch {
+          // 연결할 원본을 확인할 수 없는 기록도 보관한다.
+        }
+      }
+      setOutcome({
         result: "mock",
-        statusCode: mock.statusCode,
         ...(tranId ? { tranId } : {}),
         ...(responseLabel ? { responseLabel } : {}),
         ...(apiName ? { apiName } : {}),
         ...(responseValue ? { responseValue } : {}),
+        ...(apiSource !== undefined ? { apiSource } : {}),
         editorType,
       });
       clientRes.writeHead(mock.statusCode, responseHeaders);
@@ -374,7 +365,7 @@ async function handleInterceptClient(
     }
   }
 
-  forwardToUpstream(clientReq, clientRes, body, upstreamPort, startedAt, tranId);
+  forwardToUpstream(clientReq, clientRes, body, upstreamPort, setOutcome, tranId, selection);
 }
 
 export async function applyInterceptGatewayFromConfig(): Promise<void> {
@@ -392,12 +383,12 @@ export async function applyInterceptGatewayFromConfig(): Promise<void> {
   }
   if (isInterceptGatewayClientEqualsUpstream(config)) {
     gatewayLastError =
-      "클라이언트 URL 포트와 업스트림 포트가 같습니다. 외부 프로젝트가 정의한 «호출 URL 포트»와 «실제 API listen 포트」는 서로 달라야 합니다. 단일 포트만 쓰는 구조는 이 게이트웨이와 맞지 않습니다.";
+      "클라이언트 URL 포트와 업스트림 포트가 같습니다. 클라이언트가 호출하는 포트와 실제 서버 포트는 서로 달라야 합니다. 단일 포트만 쓰는 구조는 이 연결 방식과 맞지 않습니다.";
     return;
   }
   if (isInterceptGatewayMockUpstreamCollision(config)) {
     gatewayLastError =
-      "모의 서버 포트와 업스트림 포트가 같습니다. 게이트웨이 실패 시 넘길 백엔드와 DataForge 모의 조회 서버는 서로 다른 포트여야 합니다.";
+      "모의 서버 포트와 업스트림 포트가 같습니다. 게이트웨이 실패 시 넘길 백엔드와 DummyBridge 모의 조회 서버는 서로 다른 포트여야 합니다.";
     return;
   }
 
@@ -407,8 +398,11 @@ export async function applyInterceptGatewayFromConfig(): Promise<void> {
   const mockEnabled = Boolean(config.proxyServer.enabled);
 
   const server = http.createServer((req, res) => {
-    void handleInterceptClient(req, res, mockEnabled, mockPort, upstreamPort).catch((err: unknown) => {
+    const setOutcome = trackRequest(req, res);
+    void handleInterceptClient(req, res, mockEnabled, mockPort, upstreamPort, setOutcome).catch((err: unknown) => {
+      if (res.destroyed) return;
       gatewayLastError = err instanceof Error ? err.message : String(err);
+      setOutcome({ result: "error", error: gatewayLastError });
       if (res.headersSent) {
         res.destroy();
         return;
@@ -419,7 +413,7 @@ export async function applyInterceptGatewayFromConfig(): Promise<void> {
   });
 
   await new Promise<void>((resolve, reject) => {
-    const onErr = (err: Error) => {
+    const onErr = (err: Error): void => {
       server.off("error", onErr);
       reject(err);
     };

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# macOS에서 Apple 개발자 등록·릴리스 DMG 없이 DataForge 실행
+# macOS에서 Apple 개발자 등록·릴리스 DMG 없이 DummyBridge 실행
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -25,16 +25,16 @@ usage() {
   npm run run:mac
   npm run run:mac:app
 
---app 은 dist/ 아래 DataForge.app 을 서명 없이 빌드한 뒤 Gatekeeper 격리(xattr)를
+--app 은 dist/ 아래 DummyBridge.app 을 서명 없이 빌드한 뒤 Gatekeeper 격리(xattr)를
 제거하고 실행합니다. 팀 배포용 DMG 다운로드는 필요 없습니다.
 EOF
 }
 
 find_built_app() {
   local candidates=(
-    "dist/mac-arm64/DataForge.app"
-    "dist/mac/DataForge.app"
-    "dist/mac-universal/DataForge.app"
+    "dist/mac-arm64/DummyBridge.app"
+    "dist/mac/DummyBridge.app"
+    "dist/mac-universal/DummyBridge.app"
   )
   local p
   for p in "${candidates[@]}"; do
@@ -74,7 +74,7 @@ else
 fi
 
 if [[ -z "$APP_PATH" || ! -d "$APP_PATH" ]]; then
-  echo "[run-mac] dist/ 에 DataForge.app 을 찾을 수 없습니다. build:mac:unsigned 로그를 확인하세요."
+  echo "[run-mac] dist/ 에 DummyBridge.app 을 찾을 수 없습니다. build:mac:unsigned 로그를 확인하세요."
   exit 1
 fi
 

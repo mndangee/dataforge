@@ -33,7 +33,7 @@ export default function ImportProjectResultModal({ isOpen, projectName, summary,
         <div className={`mt-6 grid grid-cols-2 gap-3 ${summary?.projectCount && summary.projectCount > 1 ? "sm:grid-cols-5" : "sm:grid-cols-4"}`}>
           {[
             ...(summary?.projectCount && summary.projectCount > 1
-              ? [{ label: "프로젝트", value: summary.projectCount, color: "text-label-normal" }]
+              ? [{ label: "더미 폴더", value: summary.projectCount, color: "text-label-normal" }]
               : []),
             { label: "API", value: summary?.apiCount ?? 0, color: "text-[#3478F6]" },
             { label: "더미 응답", value: summary?.responseCount ?? 0, color: "text-[#16A36A]" },

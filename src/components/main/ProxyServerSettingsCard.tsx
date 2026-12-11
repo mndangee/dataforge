@@ -59,13 +59,13 @@ function setupErrorFromTechnical(
     return { stage, title: "포트를 사용할 수 없습니다", description: fallbackDescription, solution: "사용 중인 프로그램을 종료하거나 충돌하는 포트를 변경한 뒤 다시 연결해 주세요.", technicalDetail: detail, fields };
   }
   if (/ECONNREFUSED|connection refused/i.test(detail)) {
-    return { stage, title: "프로젝트 서버에 연결할 수 없습니다", description: fallbackDescription, solution: "프로젝트 서버 실행 상태와 서버 이동 포트를 확인해 주세요.", technicalDetail: detail, fields: fields ?? ["upstreamPort"] };
+    return { stage, title: "실제 서버에 연결할 수 없습니다", description: fallbackDescription, solution: "실제 서버 실행 상태와 서버 이동 포트를 확인해 주세요.", technicalDetail: detail, fields: fields ?? ["upstreamPort"] };
   }
   if (/Node\.js|node\s*v?\d+|code\s*1|exited.*1/i.test(detail)) {
-    return { stage, title: "프로젝트 서버가 실행 중 종료되었습니다", description: fallbackDescription, solution: "서버 코드 폴더와 감지된 실행 방법, 프로젝트에 필요한 Node 버전을 확인해 주세요.", technicalDetail: detail, fields: fields ?? ["command"] };
+    return { stage, title: "실제 서버가 실행 중 종료되었습니다", description: fallbackDescription, solution: "서버 코드 폴더와 감지된 실행 방법, 서버에 필요한 Node 버전을 확인해 주세요.", technicalDetail: detail, fields: fields ?? ["command"] };
   }
   if (/ENOENT|no such file|not found|invalid-directory/i.test(detail)) {
-    return { stage, title: "서버 폴더 또는 실행 파일을 찾을 수 없습니다", description: fallbackDescription, solution: "프로젝트 서버 코드가 있는 폴더를 다시 선택해 주세요.", technicalDetail: detail, fields: fields ?? ["workdir"] };
+    return { stage, title: "서버 폴더 또는 실행 파일을 찾을 수 없습니다", description: fallbackDescription, solution: "실제 서버 코드가 있는 폴더를 다시 선택해 주세요.", technicalDetail: detail, fields: fields ?? ["workdir"] };
   }
   return { stage, title: stage === "restore" ? "원래 서버를 복구하지 못했습니다" : "연결을 완료하지 못했습니다", description: fallbackDescription, solution: "설정을 확인한 뒤 다시 연결해 주세요.", ...(detail ? { technicalDetail: detail } : {}), fields };
 }
@@ -157,10 +157,10 @@ export default function ProxyServerSettingsCard({ onClose, onBusyChange }: Proxy
     const upstreamPort = parsePort(upstreamPortDraft);
     const mockPort = parsePort(mockPortDraft);
     if (clientPort == null) return showError({ stage: "validation", title: "현재 서버 포트를 확인해 주세요", description: "현재 서버 포트가 올바르지 않습니다.", solution: "1부터 65535 사이의 포트를 입력해 주세요.", fields: ["clientPort"] });
-    if (upstreamPort == null) return showError({ stage: "validation", title: "서버 이동 포트를 확인해 주세요", description: "프로젝트 서버를 옮겨 실행할 포트가 올바르지 않습니다.", solution: "1부터 65535 사이의 포트를 입력해 주세요.", fields: ["upstreamPort"] });
-    if (mockPort == null) return showError({ stage: "validation", title: "DataForge 내부 포트를 확인해 주세요", description: "더미 응답 서버가 사용할 포트가 올바르지 않습니다.", solution: "1부터 65535 사이의 포트를 입력해 주세요.", fields: ["mockPort"] });
-    if (new Set([clientPort, upstreamPort, mockPort]).size !== 3) return showError({ stage: "validation", title: "입력한 포트가 겹칩니다", description: "각 서버는 서로 다른 포트를 사용해야 합니다.", solution: "현재 서버, 서버 이동, DataForge 내부 포트를 서로 다르게 입력해 주세요.", fields: ["clientPort", "upstreamPort", "mockPort"] });
-    if (autoStartDraft && !workdirDraft.trim()) return showError({ stage: "validation", title: "서버 코드 폴더가 필요합니다", description: "프로젝트 서버 자동 연결이 켜져 있지만 서버 폴더가 선택되지 않았습니다.", solution: "프로젝트 서버 코드가 있는 폴더를 선택해 주세요.", fields: ["workdir"] });
+    if (upstreamPort == null) return showError({ stage: "validation", title: "서버 이동 포트를 확인해 주세요", description: "실제 서버를 옮겨 실행할 포트가 올바르지 않습니다.", solution: "1부터 65535 사이의 포트를 입력해 주세요.", fields: ["upstreamPort"] });
+    if (mockPort == null) return showError({ stage: "validation", title: "DummyBridge 내부 포트를 확인해 주세요", description: "더미 응답 서버가 사용할 포트가 올바르지 않습니다.", solution: "1부터 65535 사이의 포트를 입력해 주세요.", fields: ["mockPort"] });
+    if (new Set([clientPort, upstreamPort, mockPort]).size !== 3) return showError({ stage: "validation", title: "입력한 포트가 겹칩니다", description: "각 서버는 서로 다른 포트를 사용해야 합니다.", solution: "현재 서버, 서버 이동, DummyBridge 내부 포트를 서로 다르게 입력해 주세요.", fields: ["clientPort", "upstreamPort", "mockPort"] });
+    if (autoStartDraft && !workdirDraft.trim()) return showError({ stage: "validation", title: "서버 코드 폴더가 필요합니다", description: "실제 서버 자동 연결이 켜져 있지만 서버 폴더가 선택되지 않았습니다.", solution: "실제 서버 코드가 있는 폴더를 선택해 주세요.", fields: ["workdir"] });
 
     let workdir: string | null = null;
     let serverCommand = commandDraft.trim();
@@ -186,7 +186,7 @@ export default function ProxyServerSettingsCard({ onClose, onBusyChange }: Proxy
         if (!takeover.ok) {
           if (takeover.error === "confirmation-required") {
             updateConnectionStage("waiting-for-takeover-confirmation");
-            setTakeoverConfirm({ port: takeover.port ?? clientPort, detail: takeover.detail ?? "사용 중인 서버를 종료한 뒤 DataForge로 전환합니다." });
+            setTakeoverConfirm({ port: takeover.port ?? clientPort, detail: takeover.detail ?? "사용 중인 서버를 종료한 뒤 DummyBridge로 전환합니다." });
           } else {
             showError(setupErrorFromTechnical("takeover", `${takeover.error}${takeover.detail ? `: ${takeover.detail}` : ""}`, "현재 포트를 사용 중인 기존 서버를 종료하지 못했습니다.", ["clientPort"]));
           }
@@ -203,10 +203,10 @@ export default function ProxyServerSettingsCard({ onClose, onBusyChange }: Proxy
         if (stoppedExistingServer && workdir) {
           const restored = await restoreProxyTakeover(clientPort, workdir, serverCommand);
           showError(restored.ok
-            ? setupErrorFromTechnical("gateway", result.error, "DataForge 연결을 시작하지 못해 기존 프로젝트 서버를 원래 포트로 복구했습니다.")
-            : setupErrorFromTechnical("restore", restored.error, "DataForge 연결에 실패했고 기존 서버도 자동으로 복구하지 못했습니다."));
+            ? setupErrorFromTechnical("gateway", result.error, "DummyBridge 연결을 시작하지 못해 기존 실제 서버를 원래 포트로 복구했습니다.")
+            : setupErrorFromTechnical("restore", restored.error, "DummyBridge 연결에 실패했고 기존 서버도 자동으로 복구하지 못했습니다."));
         } else {
-          showError(setupErrorFromTechnical("gateway", result.error, "입력한 설정으로 DataForge 요청 연결을 시작하지 못했습니다."));
+          showError(setupErrorFromTechnical("gateway", result.error, "입력한 설정으로 DummyBridge 요청 연결을 시작하지 못했습니다."));
         }
         return;
       }
@@ -237,8 +237,8 @@ export default function ProxyServerSettingsCard({ onClose, onBusyChange }: Proxy
         if (stoppedExistingServer && workdir) {
           const restored = await restoreProxyTakeover(clientPort, workdir, serverCommand);
           showError(restored.ok
-            ? setupErrorFromTechnical("upstream", startError, "프로젝트 서버를 시작하지 못해 기존 서버를 원래 포트로 복구했습니다.")
-            : setupErrorFromTechnical("restore", `${startError}${startError ? " / " : ""}${restored.error}`, "DataForge 연결과 기존 서버 자동 복구에 실패했습니다."));
+            ? setupErrorFromTechnical("upstream", startError, "실제 서버를 시작하지 못해 기존 서버를 원래 포트로 복구했습니다.")
+            : setupErrorFromTechnical("restore", `${startError}${startError ? " / " : ""}${restored.error}`, "DummyBridge 연결과 기존 서버 자동 복구에 실패했습니다."));
         } else {
           showError(setupErrorFromTechnical(autoStartDraft ? "upstream" : "gateway", startError, "요청 연결 상태를 확인하지 못했습니다."));
         }
@@ -286,13 +286,13 @@ export default function ProxyServerSettingsCard({ onClose, onBusyChange }: Proxy
         setConfig(result.config);
         updateConnectionStage("restoring-project-server");
         const restored = await restoreActiveProxyTakeover();
-        if (!restored.ok) showError(setupErrorFromTechnical("restore", restored.error, "DataForge 연결은 중지했지만 기존 프로젝트 서버를 자동으로 복구하지 못했습니다."));
+        if (!restored.ok) showError(setupErrorFromTechnical("restore", restored.error, "DummyBridge 연결은 중지했지만 기존 실제 서버를 자동으로 복구하지 못했습니다."));
         else updateConnectionStage("idle");
-      } else showError({ stage: "gateway", title: "연결을 끊지 못했습니다", description: "DataForge 요청 연결을 정상적으로 중지하지 못했습니다.", solution: "잠시 후 다시 시도하고, 계속되면 앱을 재실행해 주세요." });
+      } else showError({ stage: "gateway", title: "연결을 끊지 못했습니다", description: "DummyBridge 요청 연결을 정상적으로 중지하지 못했습니다.", solution: "잠시 후 다시 시도하고, 계속되면 앱을 재실행해 주세요." });
       await reloadStatus();
     } catch (unexpected) {
       const detail = unexpected instanceof Error ? unexpected.message : String(unexpected);
-      showError(setupErrorFromTechnical("restore", detail, "연결 해제 또는 기존 프로젝트 서버 복구 중 예상하지 못한 오류가 발생했습니다."));
+      showError(setupErrorFromTechnical("restore", detail, "연결 해제 또는 기존 실제 서버 복구 중 예상하지 못한 오류가 발생했습니다."));
       try { await reloadStatus(); } catch { /* 오류 카드 표시를 유지한다. */ }
     } finally {
       operationInFlightRef.current = false;
@@ -312,7 +312,7 @@ export default function ProxyServerSettingsCard({ onClose, onBusyChange }: Proxy
     const picked = await pickServerDirectory();
     if (!picked.ok) {
       if (picked.error !== "cancelled") {
-        setResetNotice(picked.error === "desktop-only" ? "서버 폴더 선택은 DataForge 앱에서 사용할 수 있습니다." : "서버 폴더를 열지 못했습니다. 잠시 후 다시 시도해 주세요.");
+        setResetNotice(picked.error === "desktop-only" ? "서버 폴더 선택은 DummyBridge 앱에서 사용할 수 있습니다." : "서버 폴더를 열지 못했습니다. 잠시 후 다시 시도해 주세요.");
       }
       return;
     }
@@ -356,8 +356,8 @@ export default function ProxyServerSettingsCard({ onClose, onBusyChange }: Proxy
       updateConnectionStage("idle");
       await reloadStatus();
       setResetNotice(result.restored
-        ? "연결 설정을 초기화하고 프로젝트 서버를 원래 포트로 복구했습니다.\n가져온 프로젝트와 더미 데이터는 그대로 유지됩니다."
-        : "연결 설정을 기본값으로 초기화했습니다.\n가져온 프로젝트와 더미 데이터는 그대로 유지됩니다.");
+        ? "연결 설정을 초기화하고 실제 서버를 원래 포트로 복구했습니다.\n가져온 더미 폴더와 응답 데이터는 그대로 유지됩니다."
+        : "연결 설정을 기본값으로 초기화했습니다.\n가져온 더미 폴더와 응답 데이터는 그대로 유지됩니다.");
     } catch (unexpected) {
       showError(setupErrorFromTechnical(
         "gateway",
@@ -405,7 +405,7 @@ export default function ProxyServerSettingsCard({ onClose, onBusyChange }: Proxy
         message={(
           <div className="space-y-2 text-left">
             <p>포트, 서버 폴더, 실행 방법과 자동 연결 설정을 기본값으로 되돌립니다.</p>
-            <p>실행 중인 연결은 종료되며, 가져온 프로젝트와 더미 데이터는 삭제되지 않습니다.</p>
+            <p>실행 중인 연결은 종료되며, 가져온 더미 폴더와 응답 데이터는 삭제되지 않습니다.</p>
           </div>
         )}
         cancelLabel="취소"
@@ -422,7 +422,7 @@ export default function ProxyServerSettingsCard({ onClose, onBusyChange }: Proxy
       <header className="border-border-enabled flex items-start justify-between gap-3 border-b bg-white px-6 py-5">
         <div>
           <h2 className="typo-title-2 text-label-normal font-bold">더미 응답 연결</h2>
-          <p className="typo-body-2-normal text-label-assistant mt-1">프로젝트의 요청 주소를 바꾸지 않고 저장한 더미 응답을 사용합니다.</p>
+          <p className="typo-body-2-normal text-label-assistant mt-1">클라이언트의 요청 주소를 바꾸지 않고 저장한 더미 응답을 사용합니다.</p>
         </div>
         <button type="button" disabled={saveBusy} className="hover:bg-background-secondary-weak mt-1 cursor-pointer rounded p-1 text-neutral-900 disabled:cursor-not-allowed disabled:opacity-40" aria-label="닫기" onClick={onClose}><CloseIcon /></button>
       </header>
@@ -441,7 +441,7 @@ export default function ProxyServerSettingsCard({ onClose, onBusyChange }: Proxy
           <div className="flex items-start justify-between gap-4">
             <div>
               <h3 className="typo-body-1-normal text-label-normal font-semibold">처음 연결하시나요?</h3>
-              <p className="typo-caption-1 text-label-assistant mt-1">프로젝트 코드를 수정하지 않아도 아래 세 단계로 더미 응답을 사용할 수 있습니다.</p>
+              <p className="typo-caption-1 text-label-assistant mt-1">클라이언트 코드를 수정하지 않아도 아래 세 단계로 더미 응답을 사용할 수 있습니다.</p>
             </div>
             <button type="button" className="text-label-assistant cursor-pointer text-lg leading-none" aria-label="사용 방법 닫기" onClick={() => setGuideOpen(false)}>×</button>
           </div>
@@ -456,13 +456,13 @@ export default function ProxyServerSettingsCard({ onClose, onBusyChange }: Proxy
               <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-gray-200 text-xs font-bold text-gray-700">2</span>
               <p className="typo-body-2-normal text-label-normal font-semibold">현재 포트 확인</p>
               <span className="h-5 w-px bg-gray-200" />
-              <p className="typo-caption-1 text-label-assistant">프로젝트가 현재 호출하는 서버 포트가 맞는지 확인합니다.</p>
+              <p className="typo-caption-1 text-label-assistant">클라이언트가 현재 호출하는 서버 포트가 맞는지 확인합니다.</p>
             </li>
             <li className="rounded-3 border-border-enabled grid grid-cols-[24px_112px_1px_minmax(0,1fr)] items-center gap-4 border bg-white px-4 py-3">
               <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-gray-200 text-xs font-bold text-gray-700">3</span>
               <p className="typo-body-2-normal text-label-normal font-semibold">연결 시작</p>
               <span className="h-5 w-px bg-gray-200" />
-              <p className="typo-caption-1 text-label-assistant">더미 응답 연결을 누른 뒤 프로젝트는 평소처럼 사용하면 됩니다.</p>
+              <p className="typo-caption-1 text-label-assistant">더미 응답 연결을 누른 뒤 클라이언트는 평소처럼 사용하면 됩니다.</p>
             </li>
           </ol>
         </section>
@@ -503,7 +503,7 @@ export default function ProxyServerSettingsCard({ onClose, onBusyChange }: Proxy
       {!diskApi ? <p className="typo-caption-1 mt-3 text-amber-700">더미 응답 연결은 설치한 데스크톱 앱에서 사용할 수 있습니다.</p> : null}
 
       <section className="mt-6">
-        <h3 className="typo-body-1-normal text-label-normal font-semibold">프로젝트 서버 정보</h3>
+        <h3 className="typo-body-1-normal text-label-normal font-semibold">실제 서버 정보</h3>
         <p className="typo-caption-1 text-label-assistant mt-1">브라우저 주소에 표시된 현재 포트만 입력하세요. 서버를 옮겨 실행할 포트는 자동으로 설정됩니다.</p>
         <div className="mt-4">
           <label className="block">
@@ -539,10 +539,10 @@ export default function ProxyServerSettingsCard({ onClose, onBusyChange }: Proxy
             </label>
             </div>
             <div className="rounded-4 border-border-enabled bg-gray-50 p-4">
-            <CheckBox size="small" value="autoStart" label="실행 중인 프로젝트 서버 자동 연결 (권장)" disabled={saveBusy || running} checkBoxStateList={autoStartState} setCheckBoxStateList={setAutoStartState} className="typo-body-2-normal text-label-normal" />
+            <CheckBox size="small" value="autoStart" label="실행 중인 실제 서버 자동 연결 (권장)" disabled={saveBusy || running} checkBoxStateList={autoStartState} setCheckBoxStateList={setAutoStartState} className="typo-body-2-normal text-label-normal" />
             {autoStartDraft ? (
               <div className="mt-4 space-y-4">
-                <p className="typo-caption-1 text-label-assistant">DataForge가 현재 서버를 안전하게 전환하고, 연결을 끊으면 원래 포트로 되돌립니다.</p>
+                <p className="typo-caption-1 text-label-assistant">DummyBridge가 현재 서버를 안전하게 전환하고, 연결을 끊으면 원래 포트로 되돌립니다.</p>
                 <label className="block">
                   <span className="typo-body-2-normal text-label-normal font-medium">서버 코드 폴더</span>
                   <div className="mt-2 flex gap-2">
@@ -557,7 +557,7 @@ export default function ProxyServerSettingsCard({ onClose, onBusyChange }: Proxy
                 </label>
               </div>
             ) : null}
-            {running && autoStartDraft ? <p className="typo-caption-1 text-label-assistant">프로젝트 서버: {upstreamRunning ? "정상 연결됨" : "연결 확인 중"}</p> : null}
+            {running && autoStartDraft ? <p className="typo-caption-1 text-label-assistant">실제 서버: {upstreamRunning ? "정상 연결됨" : "연결 확인 중"}</p> : null}
             </div>
             <div className="flex items-center justify-between gap-4 border-t border-gray-100 pt-4">
               <div>

@@ -6,17 +6,16 @@ import { useState } from "react";
 import DeleteIcon from "@/assets/svg/DeleteIcon";
 import Radio from "@/components/common/Radio";
 import { ConfirmModal } from "@/components/common/modals";
-import { type ApiResponseItem, isPersistedSavedResponseItem } from "@/libs/datadummy/api";
+import type { ApiResponseItem } from "@/libs/datadummy/api";
 
 export interface ApiResponseRadioListProps {
-  apiName: string;
   items: ApiResponseItem[];
   checkedValue: string;
   setCheckedValue: Dispatch<SetStateAction<string>>;
   onDeletePersistedResponse?: (item: ApiResponseItem) => void | Promise<void>;
 }
 
-export default function ApiResponseRadioList({ apiName, items, checkedValue, setCheckedValue, onDeletePersistedResponse }: ApiResponseRadioListProps) {
+export default function ApiResponseRadioList({ items, checkedValue, setCheckedValue, onDeletePersistedResponse }: ApiResponseRadioListProps) {
   const [pendingDelete, setPendingDelete] = useState<ApiResponseItem | null>(null);
 
   return (
@@ -42,7 +41,7 @@ export default function ApiResponseRadioList({ apiName, items, checkedValue, set
       />
       <div className="flex flex-col gap-4">
         {items.map((item) => {
-          const deletable = Boolean(onDeletePersistedResponse && isPersistedSavedResponseItem(apiName, item.value));
+          const deletable = Boolean(onDeletePersistedResponse);
           return (
             <div key={item.value} className="relative w-full">
               <Radio

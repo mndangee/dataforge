@@ -86,7 +86,7 @@ export default function CreateProjectModal({ isOpen, onClose, onCreated, anchorM
       onClose();
     } catch (e) {
       console.error(e);
-      setNoticeMessage("프로젝트 저장 중 오류가 났습니다.");
+      setNoticeMessage("더미 폴더 저장 중 오류가 났습니다.");
       setNoticeOpen(true);
     } finally {
       setBusy(false);
@@ -100,7 +100,7 @@ export default function CreateProjectModal({ isOpen, onClose, onCreated, anchorM
         isOpen={discardConfirmOpen}
         anchorMain={anchorMain}
         title="작성 중인 내용을 지울까요?"
-        message="입력한 프로젝트 정보가 저장되지 않습니다."
+        message="입력한 더미 폴더 정보가 저장되지 않습니다."
         cancelLabel="계속 작성"
         confirmLabel="내용 지우기"
         onClose={() => setDiscardConfirmOpen(false)}
@@ -108,12 +108,12 @@ export default function CreateProjectModal({ isOpen, onClose, onCreated, anchorM
       />
       <Modal isOpen={isOpen} onClose={busy ? undefined : handleClose} size="medium" showCloseBtn={!busy} anchorMain={anchorMain}>
         <div className="px-8 pt-12 pb-8">
-          <h2 className="typo-title-3 text-label-normal font-bold">빈 프로젝트 만들기</h2>
+          <h2 className="typo-title-3 text-label-normal font-bold">빈 더미 폴더 만들기</h2>
           <p className="typo-body-2-normal text-label-assistant mt-2">직접 API와 더미 응답을 등록할 빈 작업 공간을 만듭니다.</p>
 
           <div className="mt-8 space-y-6">
             <div>
-              <div className="typo-caption-1 text-label-assistant mb-2">프로젝트 이름</div>
+              <div className="typo-caption-1 text-label-assistant mb-2">더미 폴더 이름</div>
               <Input
                 value={name}
                 placeholder="예: User Auth API"
@@ -130,12 +130,12 @@ export default function CreateProjectModal({ isOpen, onClose, onCreated, anchorM
                   }
                 }}
               />
-              {nameError ? <p className="typo-caption-1 text-label-negative mt-2">프로젝트 이름을 입력해 주세요.</p> : null}
+              {nameError ? <p className="typo-caption-1 text-label-negative mt-2">더미 폴더 이름을 입력해 주세요.</p> : null}
             </div>
 
             <div>
-              <div className="typo-caption-1 text-label-assistant mb-2">프로젝트 설명</div>
-              <TextArea value={description} placeholder="프로젝트에 대한 간단한 설명" width="100%" onChange={(e) => setDescription(e.target.value)} />
+              <div className="typo-caption-1 text-label-assistant mb-2">더미 폴더 설명</div>
+              <TextArea value={description} placeholder="더미 폴더에 대한 간단한 설명" width="100%" onChange={(e) => setDescription(e.target.value)} />
             </div>
 
             <CheckBox

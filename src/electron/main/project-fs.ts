@@ -1,10 +1,12 @@
+import { applyMockSelectionChange, coerceResponseValues, forgetMockFolder, transactionKey } from "../../libs/projects/mock-selection";
+import { finishLegacyMigrationAfterReset, migrateBrowserFoldersOnce, rememberFolderDeletion, type BrowserFolderCheckpoint } from "./legacy-user-data";
+import { isApiIdentity, legacyApiId } from "../../libs/projects/api-identity";
 import { createHash, randomUUID } from "crypto";
 import type { Dirent } from "fs";
 import { promises as fs } from "fs";
 import { tmpdir } from "os";
-import { basename, dirname, join } from "path";
+import { basename, dirname, join, relative, sep } from "path";
 
-import AdmZip from "adm-zip";
 import { app, BrowserWindow, dialog, ipcMain } from "electron";
 
 import type { AppProxyConfig, AppProxyInterceptGatewayConfig, LinkedClientEntry, MockProfileType } from "@/types";
@@ -25,46 +27,6 @@ export const APP_PROXY_CONFIG_VERSION = 2;
 
 /** 디스크 v1: legacyGateway, v2: interceptGateway */
 export const APP_PROXY_CONFIG_VERSION_LEGACY = 1;
-
-const MAX_ZIP_ENTRY_COUNT = 5_000;
-const MAX_ZIP_ENTRY_SIZE_BYTES = 100 * 1024 * 1024;
-const MAX_ZIP_TOTAL_SIZE_BYTES = 500 * 1024 * 1024;
-
-function validateZipEntries(zip: AdmZip): void {
-  const entries = zip.getEntries();
-  if (entries.length > MAX_ZIP_ENTRY_COUNT) throw new Error("zip-entry-limit");
-
-  let totalSize = 0;
-  for (const entry of entries) {
-    const entryName = entry.entryName.replace(/\\/g, "/");
-    const segments = entryName.split("/");
-    if (
-      !entryName ||
-      entryName.includes("\0") ||
-      entryName.startsWith("/") ||
-      /^[a-z]:/i.test(entryName) ||
-      segments.some((segment) => segment === "..")
-    ) {
-      throw new Error("zip-invalid-path");
-    }
-
-    const entrySize = Number(entry.header.size);
-    if (!Number.isSafeInteger(entrySize) || entrySize < 0 || entrySize > MAX_ZIP_ENTRY_SIZE_BYTES) {
-      throw new Error("zip-entry-size-limit");
-    }
-    totalSize += entrySize;
-    if (totalSize > MAX_ZIP_TOTAL_SIZE_BYTES) throw new Error("zip-total-size-limit");
-
-    const unixMode = Number(entry.header.attr) >>> 16;
-    if ((unixMode & 0o170000) === 0o120000) throw new Error("zip-symlink-not-allowed");
-  }
-}
-
-function extractValidatedZip(zipPath: string, destination: string): void {
-  const zip = new AdmZip(zipPath);
-  validateZipEntries(zip);
-  zip.extractAllTo(destination, true);
-}
 
 async function detectServerCommandInDirectory(workdir: string): Promise<
   { ok: true; command: string; script: string; packageManager: string } | { ok: false; error: string }
@@ -115,6 +77,17 @@ export function coerceMockTranAliases(raw: unknown): Record<string, string> {
     const ks = String(k).trim();
     const vs = typeof v === "string" ? v.trim() : "";
     if (ks && vs) out[ks] = vs;
+  }
+  return out;
+}
+
+function coerceMockTranFolderSelections(raw: unknown): Record<string, string> {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const out: Record<string, string> = {};
+  for (const [tran, folder] of Object.entries(raw as Record<string, unknown>)) {
+    const key = tran.trim();
+    const value = typeof folder === "string" ? folder.trim() : "";
+    if (key && value && isSafeProjectFolderName(value)) out[key] = value;
   }
   return out;
 }
@@ -200,27 +173,31 @@ function slugify(name: string): string {
 }
 
 export function getProjectsRoot(): string {
-  return join(app.getPath("userData"), "DataForge-projects");
+  return join(app.getPath("userData"), "DummyBridge-projects");
 }
 
-/** 유효한 project.json 이 있는 프로젝트 루트 절대 경로 — 폴더명 오름차순 */
-export async function listDiskProjectRootPaths(): Promise<string[]> {
+async function readProjectDirectories<T>(load: (root: string) => Promise<T | null>): Promise<T[]> {
   const root = getProjectsRoot();
-  let entries;
+  let entries: Dirent[];
   try {
     entries = await fs.readdir(root, { withFileTypes: true });
   } catch {
     return [];
   }
-  const out: string[] = [];
-  for (const ent of entries) {
-    if (!ent.isDirectory()) continue;
-    if (!isSafeProjectFolderName(ent.name)) continue;
-    const pr = join(root, ent.name);
-    if (await readManifest(pr)) out.push(pr);
+  const roots = entries
+    .filter((entry) => entry.isDirectory() && isSafeProjectFolderName(entry.name))
+    .map((entry) => join(root, entry.name))
+    .sort((a, b) => a.localeCompare(b));
+  const projects: T[] = [];
+  for (let start = 0; start < roots.length; start += 32) {
+    const batch = await Promise.all(roots.slice(start, start + 32).map(load));
+    for (const project of batch) if (project !== null) projects.push(project);
   }
-  out.sort((a, b) => a.localeCompare(b));
-  return out;
+  return projects;
+}
+
+async function listDiskProjects(): Promise<ProjectManifest[]> {
+  return readProjectDirectories(readManifest);
 }
 
 async function ensureProjectsRoot(): Promise<void> {
@@ -228,7 +205,7 @@ async function ensureProjectsRoot(): Promise<void> {
 }
 
 async function uniqueFolderName(base: string, slug: string): Promise<string> {
-  let name = slug.slice(0, 80) || "project";
+  const name = slug.slice(0, 80) || "project";
   let attempt = name;
   let n = 2;
   for (;;) {
@@ -248,31 +225,6 @@ function isSafeProjectFolderName(name: string): boolean {
   return true;
 }
 
-/** ZIP 저장 파일명용 (Windows 등 금지 문자 제거) */
-function safeZipFileBaseName(name: string): string {
-  const t = name
-    .trim()
-    .replace(/[<>:"/\\|?*\x00-\x1f]/g, "_")
-    .replace(/\s+/g, " ")
-    .slice(0, 120);
-  return t || "project";
-}
-
-/** 선택한 폴더 안에서 `이름.zip`이 있으면 `이름-2.zip` … 로 피함 */
-async function uniqueZipPathInDir(dir: string, base: string): Promise<string> {
-  let attempt = `${base}.zip`;
-  let n = 2;
-  for (;;) {
-    const full = join(dir, attempt);
-    try {
-      await fs.access(full);
-      attempt = `${base}-${n++}.zip`;
-    } catch {
-      return full;
-    }
-  }
-}
-
 async function findProjectDirWithManifest(root: string): Promise<string | null> {
   if (await readManifest(root)) return root;
   const entries = await fs.readdir(root, { withFileTypes: true });
@@ -284,37 +236,13 @@ async function findProjectDirWithManifest(root: string): Promise<string | null> 
   return null;
 }
 
-type ImportSourceKind = "file" | "folder";
-
-async function pickImportSourcePath(sourceKind?: ImportSourceKind): Promise<string | null> {
-  if (sourceKind) {
-    const pickingDirectory = sourceKind === "folder";
-    const selected = await dialog.showOpenDialog({
-      title: pickingDirectory ? "가져올 더미 데이터 폴더 선택" : "가져올 JSON 또는 ZIP 파일 선택",
-      buttonLabel: "선택",
-      properties: pickingDirectory ? ["openDirectory"] : ["openFile"],
-      ...(pickingDirectory
-        ? {}
-        : {
-            filters: [
-              { name: "더미 데이터", extensions: ["zip", "json"] },
-              { name: "모든 파일", extensions: ["*"] },
-            ],
-          }),
-    });
-    return selected.canceled ? null : (selected.filePaths[0] ?? null);
-  }
-
-  const first = await dialog.showOpenDialog({
-    title: "가져올 프로젝트 (ZIP, project.json 폴더, 루트 JSON 폴더, 또는 하위폴더별 JSON)",
-    properties: ["openFile", "openDirectory"],
-    filters: [
-      { name: "프로젝트", extensions: ["zip", "json"] },
-      { name: "모든 파일", extensions: ["*"] },
-    ],
+async function pickImportSourcePath(): Promise<string | null> {
+  const selected = await dialog.showOpenDialog({
+    title: "가져올 더미 데이터 폴더 선택",
+    buttonLabel: "폴더 선택",
+    properties: ["openDirectory"],
   });
-  if (!first.canceled && first.filePaths[0]) return first.filePaths[0];
-  return null;
+  return selected.canceled ? null : (selected.filePaths[0] ?? null);
 }
 
 function coerceLinkedClients(raw: unknown): LinkedClientEntry[] | undefined {
@@ -343,15 +271,18 @@ function coerceLinkedClients(raw: unknown): LinkedClientEntry[] | undefined {
 export async function readManifest(projectRoot: string): Promise<ProjectManifest | null> {
   try {
     await recoverInterruptedApiImport(projectRoot);
-    const raw = await fs.readFile(join(projectRoot, "project.json"), "utf-8");
-    const data = JSON.parse(raw) as unknown;
-    return manifestFromJsonFilePayload(data);
+    return await readProjectManifestFile(projectRoot);
   } catch {
     return null;
   }
 }
 
-/** ZIP/폴더의 project.json 또는 단일 JSON 파일 본문 검증·정규화 */
+async function readProjectManifestFile(projectRoot: string): Promise<ProjectManifest | null> {
+  const raw = await fs.readFile(join(projectRoot, "project.json"), "utf-8");
+  return manifestFromJsonFilePayload(JSON.parse(raw));
+}
+
+/** 폴더의 project.json 또는 단일 JSON 파일 본문 검증·정규화 */
 function manifestFromJsonFilePayload(data: unknown): ProjectManifest | null {
   if (!data || typeof data !== "object") return null;
   const d = data as Record<string, unknown>;
@@ -495,6 +426,8 @@ function defaultAppProxyConfig(): AppProxyConfig {
     mockTranAliases: {},
     mockApiLatencyMs: {},
     mockActiveApiResponses: {},
+    mockResponseValuesByApi: {},
+    mockTranFolderSelections: {},
   };
 }
 
@@ -579,6 +512,7 @@ export async function readAppProxyConfigDisk(): Promise<AppProxyConfig> {
     const mockProfile = coerceMockProfile(o.mockProfile);
     const mockApiLatencyMs = coerceMockApiLatencyMs(o.mockApiLatencyMs);
     const mockActiveApiResponses = coerceMockActiveApiResponses(o.mockActiveApiResponses);
+    const mockTranFolderSelections = coerceMockTranFolderSelections(o.mockTranFolderSelections);
 
     return {
       version: o.version === APP_PROXY_CONFIG_VERSION_LEGACY ? APP_PROXY_CONFIG_VERSION : Math.floor(Number(o.version)),
@@ -601,14 +535,65 @@ export async function readAppProxyConfigDisk(): Promise<AppProxyConfig> {
       mockTranAliases,
       mockApiLatencyMs,
       mockActiveApiResponses,
+      mockResponseValuesByApi: coerceResponseValues(o.mockResponseValuesByApi),
+      mockTranFolderSelections,
     };
   } catch {
     return defaultAppProxyConfig();
   }
 }
 
-async function mergeAppProxyConfigDisk(partial: unknown): Promise<AppProxyConfig> {
-  const cur = await readAppProxyConfigDisk();
+let mockDataRevision = 0;
+
+export function getMockDataRevision(): number {
+  return mockDataRevision;
+}
+
+async function writeJsonAtomically(path: string, data: unknown): Promise<void> {
+  const temporary = `${path}.${randomUUID()}.tmp`;
+  try {
+    await fs.writeFile(temporary, JSON.stringify(data, null, 2), "utf8");
+    await fs.rename(temporary, path);
+  } finally {
+    await fs.rm(temporary, { force: true });
+  }
+}
+
+let configWrites: Promise<void> = Promise.resolve();
+
+function updateAppProxyConfigDisk(update: (current: AppProxyConfig) => AppProxyConfig): Promise<AppProxyConfig> {
+  const write = configWrites.then(async () => {
+    const next = update(await readAppProxyConfigDisk());
+    await writeJsonAtomically(getAppProxyConfigPath(), next);
+    mockDataRevision += 1;
+    return next;
+  });
+  configWrites = write.then(
+    () => undefined,
+    () => undefined,
+  );
+  return write;
+}
+
+function mergeAppProxyConfigDisk(partial: unknown): Promise<AppProxyConfig> {
+  return updateAppProxyConfigDisk((current) => mergeAppProxyConfig(current, partial));
+}
+
+const RESPONSE_SETTING_KEYS = new Set(["mockSelection", "mockActiveApiResponses", "mockTranFolderSelections", "mockApiLatencyMs", "mockProfile", "mockTranAliases"]);
+
+function isResponseSettingsUpdate(partial: unknown): boolean {
+  if (!partial || typeof partial !== "object") return false;
+  const entries = Object.entries(partial);
+  if (entries.length === 0) return false;
+  return entries.every(([key, value]) => {
+    if (key !== "proxyServer") return RESPONSE_SETTING_KEYS.has(key);
+    if (!value || typeof value !== "object") return false;
+    const fields = Object.keys(value);
+    return fields.length > 0 && fields.every((field) => field === "servingFolderName" || field === "fallbackResponseDirectory");
+  });
+}
+
+function mergeAppProxyConfig(cur: AppProxyConfig, partial: unknown): AppProxyConfig {
   const o = partial != null && typeof partial === "object" ? (partial as Record<string, unknown>) : {};
   const psIn = o.proxyServer;
   let port = cur.proxyServer.port;
@@ -743,6 +728,11 @@ async function mergeAppProxyConfigDisk(partial: unknown): Promise<AppProxyConfig
     mockActiveApiResponses = coerceMockActiveApiResponses(o.mockActiveApiResponses);
   }
 
+  let mockTranFolderSelections = coerceMockTranFolderSelections(cur.mockTranFolderSelections);
+  if ("mockTranFolderSelections" in o) {
+    mockTranFolderSelections = coerceMockTranFolderSelections(o.mockTranFolderSelections);
+  }
+
   const next: AppProxyConfig = {
     version: APP_PROXY_CONFIG_VERSION,
     proxyServer: {
@@ -764,8 +754,10 @@ async function mergeAppProxyConfigDisk(partial: unknown): Promise<AppProxyConfig
     mockTranAliases,
     mockApiLatencyMs,
     mockActiveApiResponses,
+    mockResponseValuesByApi: cur.mockResponseValuesByApi,
+    mockTranFolderSelections,
   };
-  await fs.writeFile(getAppProxyConfigPath(), JSON.stringify(next, null, 2), "utf-8");
+  if (o.mockSelection !== undefined) applyMockSelectionChange(next, o.mockSelection);
   return next;
 }
 
@@ -823,7 +815,6 @@ function pickFirstNonEmptyString(o: Record<string, unknown>, keys: string[]): st
 function normalizeApisIndexItem(item: unknown): StoredApiEntry | null {
   if (!item || typeof item !== "object") return null;
   const o = item as Record<string, unknown>;
-  const id = typeof o.id === "string" && o.id.trim() ? o.id.trim() : randomUUID();
   const method = coerceStoredApiMethod(o.method);
   const tran = pickFirstNonEmptyString(o, ["tran", "path", "tranId", "transactionId"]);
   const descRaw = o.description ?? o.desc;
@@ -835,6 +826,7 @@ function normalizeApisIndexItem(item: unknown): StoredApiEntry | null {
   }
   if (!name.trim()) return null;
   if (!isSafeProjectFolderName(name)) return null;
+  const id = typeof o.id === "string" && o.id.trim() ? o.id.trim() : legacyApiId(method, tran, name);
 
   const createdAt =
     typeof o.createdAt === "string" && o.createdAt.trim() ? o.createdAt.trim() : new Date().toISOString();
@@ -860,12 +852,12 @@ async function maxPathMtimeIso(paths: string[], fallbackIso: string): Promise<st
   return max > 0 ? new Date(max).toISOString() : fallbackIso;
 }
 
-export async function readApisIndex(projectRoot: string): Promise<StoredApiEntry[]> {
+async function readApiIndexFile(projectRoot: string): Promise<StoredApiEntry[] | null> {
   const fp = join(projectRoot, "apis", "index.json");
   try {
     const raw = await fs.readFile(fp, "utf-8");
     const parsed = JSON.parse(raw) as unknown;
-    if (!Array.isArray(parsed)) return [];
+    if (!Array.isArray(parsed)) return null;
     const out: StoredApiEntry[] = [];
     for (const item of parsed) {
       const row = normalizeApisIndexItem(item);
@@ -873,14 +865,26 @@ export async function readApisIndex(projectRoot: string): Promise<StoredApiEntry
     }
     return out;
   } catch {
-    return [];
+    return null;
   }
+}
+
+export async function readApisIndex(projectRoot: string): Promise<StoredApiEntry[]> {
+  return (await readApiIndexFile(projectRoot)) ?? [];
+}
+
+// ID가 없는 호출은 기존 가져오기·마이그레이션 경로에서 사용한다.
+async function matchesResponseTarget(root: string, projectId: string, apiName: string, target: unknown): Promise<boolean> {
+  if (target === undefined) return true;
+  if (!isApiIdentity(target) || target.projectId !== projectId) return false;
+  return (await readApisIndex(root)).some((row) => row.id === target.apiId && row.name === apiName);
 }
 
 async function writeApisIndex(projectRoot: string, items: StoredApiEntry[]): Promise<void> {
   const fp = join(projectRoot, "apis", "index.json");
   await fs.mkdir(join(projectRoot, "apis"), { recursive: true });
   await fs.writeFile(fp, serializeApisIndex(items), "utf-8");
+  mockDataRevision += 1;
 }
 
 function serializeApisIndex(items: StoredApiEntry[]): string {
@@ -932,31 +936,95 @@ type ApiResponsesStoreFile = {
   byApiName: Record<string, ApiResponseRowDisk[]>;
 };
 
-export async function readResponsesStoreFromDisk(projectRoot: string): Promise<ApiResponsesStoreFile> {
-  return readApiResponsesStore(projectRoot);
+export type ResponseStoreFile = {
+  root: string;
+  stamp: string;
+  keys?: ReadonlySet<string>;
+};
+
+// 이전 폴더에는 API 목록에 없는 응답 키도 있다. 실제 파일을 읽어 확인한 키만 사용한다.
+const responseFiles = new Map<string, ResponseStoreFile>();
+
+async function fileStamp(path: string): Promise<string> {
+  const stat = await fs.stat(path, { bigint: true });
+  return `${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
 }
 
-async function readApiResponsesStore(projectRoot: string): Promise<ApiResponsesStoreFile> {
-  const fp = join(projectRoot, "apis", "responses-store.json");
+async function describeResponseStore(root: string): Promise<ResponseStoreFile> {
   try {
-    const raw = await fs.readFile(fp, "utf-8");
-    const data = JSON.parse(raw) as unknown;
-    if (!data || typeof data !== "object") return { version: API_RESPONSES_STORE_VERSION, byApiName: {} };
-    const o = data as Record<string, unknown>;
-    if (o.version !== API_RESPONSES_STORE_VERSION || typeof o.byApiName !== "object" || o.byApiName === null) {
-      return { version: API_RESPONSES_STORE_VERSION, byApiName: {} };
-    }
-    return { version: API_RESPONSES_STORE_VERSION, byApiName: o.byApiName as Record<string, ApiResponseRowDisk[]> };
-  } catch {
-    return { version: API_RESPONSES_STORE_VERSION, byApiName: {} };
+    const stamp = await fileStamp(join(root, "apis", "responses-store.json"));
+    const cached = responseFiles.get(root);
+    if (cached?.stamp === stamp) return cached;
+    const file: ResponseStoreFile = { root, stamp };
+    responseFiles.set(root, file);
+    return file;
+  } catch (error) {
+    responseFiles.delete(root);
+    return { root, stamp: "", keys: (error as NodeJS.ErrnoException).code === "ENOENT" ? new Set() : undefined };
   }
+}
+
+export type MockProjectFiles = {
+  root: string;
+  manifest: ProjectManifest;
+  apis: StoredApiEntry[];
+  file: ResponseStoreFile;
+};
+
+const projectIndexes = new WeakMap<ResponseStoreFile, { manifestStamp: string; indexStamp: string; project: MockProjectFiles }>();
+
+export async function readMockProjectCatalog(): Promise<MockProjectFiles[]> {
+  const projects = await readProjectDirectories<MockProjectFiles>(async (root) => {
+    // 가져오기 중 남은 파일이 있으면 세 파일의 버전을 비교하기 전에 복구한다.
+    try {
+      await recoverInterruptedApiImport(root);
+    } catch {
+      return null;
+    }
+    const [manifestStamp, indexStamp, file] = await Promise.all([
+      fileStamp(join(root, "project.json")).catch(() => null),
+      fileStamp(join(root, "apis", "index.json")).catch(() => null),
+      describeResponseStore(root),
+    ]);
+    const cached = projectIndexes.get(file);
+    if (cached && cached.manifestStamp === manifestStamp && cached.indexStamp === indexStamp) return cached.project;
+    const [manifest, apis] = await Promise.all([readProjectManifestFile(root).catch(() => null), readApiIndexFile(root)]);
+    if (!manifest) return null;
+    const project = { root, manifest, apis: apis ?? [], file };
+    if (manifestStamp && indexStamp && apis) projectIndexes.set(file, { manifestStamp, indexStamp, project });
+    return project;
+  });
+  const roots = new Set(projects.map((project) => project.root));
+  for (const root of responseFiles.keys()) if (!roots.has(root)) responseFiles.delete(root);
+  return projects;
+}
+
+export async function readResponsesStoreFromDisk(file: ResponseStoreFile): Promise<ApiResponsesStoreFile> {
+  return readApiResponsesStore(file.root, file);
+}
+
+async function readApiResponsesStore(projectRoot: string, file?: ResponseStoreFile): Promise<ApiResponsesStoreFile> {
+  try {
+    const raw = await fs.readFile(join(projectRoot, "apis", "responses-store.json"), "utf-8");
+    const data = JSON.parse(raw) as Partial<ApiResponsesStoreFile> | null;
+    if (data?.version === API_RESPONSES_STORE_VERSION && data.byApiName && typeof data.byApiName === "object" && !Array.isArray(data.byApiName)) {
+      if (file) file.keys = new Set(Object.keys(data.byApiName).map(transactionKey));
+      return { version: API_RESPONSES_STORE_VERSION, byApiName: data.byApiName };
+    }
+  } catch {
+    // 파일이 아직 없거나 읽기에 실패하면 다음 조회에서 다시 확인한다.
+  }
+  if (file) file.keys = undefined;
+  return { version: API_RESPONSES_STORE_VERSION, byApiName: {} };
 }
 
 async function writeApiResponsesStore(projectRoot: string, byApiName: Record<string, ApiResponseRowDisk[]>): Promise<void> {
   const fp = join(projectRoot, "apis", "responses-store.json");
   await fs.mkdir(join(projectRoot, "apis"), { recursive: true });
   const body: ApiResponsesStoreFile = { version: API_RESPONSES_STORE_VERSION, byApiName };
-  await fs.writeFile(fp, JSON.stringify(body, null, 2), "utf-8");
+  await writeJsonAtomically(fp, body);
+  responseFiles.delete(projectRoot);
+  mockDataRevision += 1;
 }
 
 const API_IMPORT_TRANSACTION_FILE = ".dataforge-api-import.json";
@@ -1038,6 +1106,8 @@ async function commitApiImportTransaction(
     await fs.rm(join(projectRoot, API_IMPORT_TRANSACTION_FILE), { force: true });
     await fs.rm(transactionDir, { recursive: true, force: true }).catch(() => {});
     activeApiImportTransactions.delete(projectRoot);
+    responseFiles.delete(projectRoot);
+    mockDataRevision += 1;
   } catch (error) {
     activeApiImportTransactions.delete(projectRoot);
     await recoverInterruptedApiImport(projectRoot);
@@ -1145,11 +1215,15 @@ function parseServerDumpFileName(fileName: string): ServerDumpFileMeta | null {
 function detectServerDumpFiles(fileNames: string[]): Map<string, ServerDumpFileMeta> | null {
   if (fileNames.length === 0) return null;
   const parsed = new Map<string, ServerDumpFileMeta>();
+  let matchingFiles = 0;
   for (const fileName of fileNames) {
     const meta = parseServerDumpFileName(fileName);
-    if (meta) parsed.set(fileName, meta);
+    if (meta) {
+      parsed.set(fileName, meta);
+      matchingFiles += 1;
+    }
   }
-  return parsed.size / fileNames.length >= 0.7 ? parsed : null;
+  return matchingFiles / fileNames.length >= 0.7 ? parsed : null;
 }
 
 function serverDumpResponseTypeFromLabel(label: string): "default" | "test" | "error" | null {
@@ -1236,10 +1310,17 @@ async function collectNestedFolderJsonImports(sourceDir: string): Promise<{ fold
   return out;
 }
 
+type JsonImportFile = { absolutePath: string; fileName: string; displayPath: string };
+
+function jsonImportFile(directory: string, fileName: string, root = directory): JsonImportFile {
+  const absolutePath = join(directory, fileName);
+  return { absolutePath, fileName, displayPath: relative(root, absolutePath).split(sep).join("/") };
+}
+
 type JsonImportProjectGroup = {
   projectDirectory: string;
   relativePath: string;
-  files: Array<{ absolutePath: string; fileName: string }>;
+  files: JsonImportFile[];
 };
 
 /**
@@ -1258,10 +1339,7 @@ async function collectJsonImportProjectGroups(sourceDir: string): Promise<JsonIm
     }
     const files = skipDirectFiles
       ? []
-      : (await listJsonFileNamesInDirectory(currentDir)).map((fileName) => ({
-          absolutePath: join(currentDir, fileName),
-          fileName,
-        }));
+      : (await listJsonFileNamesInDirectory(currentDir)).map((name) => jsonImportFile(currentDir, name, sourceDir));
     const directories = entries
       .filter((entry) => entry.isDirectory() && !entry.name.startsWith(".") && entry.name !== "node_modules")
       .sort((a, b) => a.name.localeCompare(b.name));
@@ -1273,7 +1351,7 @@ async function collectJsonImportProjectGroups(sourceDir: string): Promise<JsonIm
         childJsonNames.length === 1 &&
         childJsonNames[0].replace(/\.json$/i, "").trim().toLocaleLowerCase() === directory.name.trim().toLocaleLowerCase();
       if (isSingleSameNameJson) {
-        files.push({ absolutePath: join(childDirectory, childJsonNames[0]), fileName: childJsonNames[0] });
+        files.push(jsonImportFile(childDirectory, childJsonNames[0], sourceDir));
       }
       const childRelativePath = relativePath ? join(relativePath, directory.name) : directory.name;
       await visit(childDirectory, childRelativePath, isSingleSameNameJson);
@@ -1285,15 +1363,6 @@ async function collectJsonImportProjectGroups(sourceDir: string): Promise<JsonIm
   await visit(sourceDir, "");
   groups.sort((a, b) => a.relativePath.localeCompare(b.relativePath));
   return groups;
-}
-
-async function stageJsonImportGroup(group: JsonImportProjectGroup): Promise<string> {
-  const stagedDirectory = join(tmpdir(), `df-import-group-${randomUUID()}`);
-  await fs.mkdir(stagedDirectory, { recursive: true });
-  for (const file of group.files) {
-    await fs.cp(file.absolutePath, join(stagedDirectory, file.fileName), { preserveTimestamps: true });
-  }
-  return stagedDirectory;
 }
 
 const MAX_INTERFACE_SCAN_FILES_PER_DIR = 120;
@@ -1545,9 +1614,9 @@ async function importApisFromJsonPaths(
       imported,
       updated,
       skipped,
-      errors: ["프로젝트 정보를 찾지 못했습니다."],
+      errors: ["더미 폴더 정보를 찾지 못했습니다."],
       touchedApiNames,
-      fileResults: filePaths.map((filePath) => ({ fileName: basename(filePath), status: "failed", reason: "프로젝트 정보를 찾지 못했습니다." })),
+      fileResults: filePaths.map((filePath) => ({ fileName: basename(filePath), status: "failed", reason: "더미 폴더 정보를 찾지 못했습니다." })),
     };
   }
   const items = await readApisIndex(projectRoot);
@@ -1739,24 +1808,11 @@ async function findChangedApiJsonImports(projectRoot: string, filePaths: string[
  */
 async function importLooseJsonFolderAsProject(
   sourceDir: string,
-  options?: { projectDisplayName?: string; interfaceSearchRoots?: string[]; includeNestedFolders?: boolean },
-): Promise<{ ok: true; project: ProjectManifest; summary: ImportSummary } | { ok: false; error: LooseJsonImportErr }> {
-  const nestedPlan = options?.includeNestedFolders === false ? [] : await collectNestedFolderJsonImports(sourceDir);
-  let entries: Dirent[];
-  try {
-    entries = await fs.readdir(sourceDir, { withFileTypes: true });
-  } catch {
-    return { ok: false, error: "no-json-files" };
-  }
-  const rootJsonNames: string[] = [];
-  for (const ent of entries) {
-    if (!ent.isFile()) continue;
-    const n = ent.name;
-    if (!n.toLowerCase().endsWith(".json")) continue;
-    if (n.toLowerCase() === "project.json") continue;
-    rootJsonNames.push(n);
-  }
-  rootJsonNames.sort((a, b) => a.localeCompare(b));
+  options?: { projectDisplayName?: string; interfaceSearchRoots?: string[]; files?: JsonImportFile[] },
+): Promise<{ ok: true; project: ProjectManifest; summary: ImportSummary } | { ok: false; error: LooseJsonImportErr; validationIssues: string[]; fileResults: ImportFileResult[] }> {
+  const nestedPlan = options?.files ? [] : await collectNestedFolderJsonImports(sourceDir);
+  const rootFiles = options?.files ?? (await listJsonFileNamesInDirectory(sourceDir)).map((name) => jsonImportFile(sourceDir, name));
+  const rootJsonNames = rootFiles.map((file) => file.fileName);
 
   const root = getProjectsRoot();
   const requestedTitle =
@@ -1870,22 +1926,22 @@ async function importLooseJsonFolderAsProject(
   }
 
   if (serverDumpFiles) {
-    const grouped = new Map<string, { responses: ApiResponseRowDisk[]; paths: string[] }>();
-    for (const fileName of rootJsonNames) {
+    const grouped = new Map<string, { responses: ApiResponseRowDisk[]; files: JsonImportFile[] }>();
+    for (const file of rootFiles) {
+      const { fileName, displayPath, absolutePath: absRoot } = file;
       const meta = serverDumpFiles.get(fileName);
       if (!meta) {
         skippedFileCount += 1;
-        const issue = `${fileName}: 파일명에서 트랜 ID와 sourceId를 찾지 못했습니다.`;
+        const issue = `${displayPath}: 파일명에서 트랜 ID와 sourceId를 찾지 못했습니다.`;
         validationIssues.push(issue);
-        fileResults.push({ fileName, status: "skipped", reason: "파일명에서 트랜 ID와 sourceId를 찾지 못했습니다." });
+        fileResults.push({ fileName: displayPath, status: "skipped", reason: "파일명에서 트랜 ID와 sourceId를 찾지 못했습니다." });
         continue;
       }
-      const absRoot = join(sourceDir, fileName);
-      const validated = await validateImportJsonFile(absRoot, fileName);
+      const validated = await validateImportJsonFile(absRoot, displayPath);
       if (!validated.ok) {
         skippedFileCount += 1;
         validationIssues.push(validated.issue);
-        fileResults.push({ fileName, status: "failed", reason: validated.issue.replace(/^.*?:\s*/, "") });
+        fileResults.push({ fileName: displayPath, status: "failed", reason: validated.issue.slice(displayPath.length + 2) });
         continue;
       }
       const { configuration } = validated;
@@ -1903,23 +1959,23 @@ async function importLooseJsonFolderAsProject(
         createdAt: fileMtimeIso,
         updatedAt: fileMtimeIso,
       };
-      const bucket = grouped.get(meta.tran) ?? { responses: [], paths: [] };
+      const bucket = grouped.get(meta.tran) ?? { responses: [], files: [] };
       bucket.responses.push(response);
-      bucket.paths.push(absRoot);
+      bucket.files.push(file);
       grouped.set(meta.tran, bucket);
     }
 
     for (const [tran, group] of grouped) {
       const responses = assignServerDumpResponseTypes(group.responses);
-      const apiUpdatedIso = await maxPathMtimeIso(group.paths, now);
+      const apiUpdatedIso = await maxPathMtimeIso(group.files.map((file) => file.absolutePath), now);
       const metadata = findMetadataForApi(globalMetadataLookup, { tran, name: tran });
       const mappedApiName = metadata?.key.trim() || tran;
       const mappedTran = metadata?.tranId.trim() || tran;
       const mappedDescription = metadata?.desc.trim() || `서버 더미 데이터 · 응답 ${responses.length}개`;
       if (usedApiKeys.has(mappedApiName)) {
         skippedFileCount += group.responses.length;
-        for (const response of group.responses) {
-          fileResults.push({ fileName: response.source?.fileName ?? tran, status: "skipped", reason: `같은 API(${mappedApiName})가 이미 포함되어 있습니다.` });
+        for (const file of group.files) {
+          fileResults.push({ fileName: file.displayPath, status: "skipped", reason: `같은 API(${mappedApiName})가 이미 포함되어 있습니다.` });
         }
         continue;
       }
@@ -1934,27 +1990,26 @@ async function importLooseJsonFolderAsProject(
       });
       byApiName[mappedApiName] = labelSingleDefaultResponse(responses, mappedDescription);
       importedResponseCount += responses.length;
-      for (const response of responses) fileResults.push({ fileName: response.source?.fileName ?? tran, status: "imported" });
+      for (const file of group.files) fileResults.push({ fileName: file.displayPath, status: "imported" });
       usedApiKeys.add(mappedApiName);
       if (metadata) metadataMappedApiCount += 1;
       else metadataUnmappedTrans.push(mappedTran);
     }
   }
 
-  for (const fileName of serverDumpFiles ? [] : rootJsonNames) {
+  for (const { fileName, absolutePath: absRoot, displayPath } of serverDumpFiles ? [] : rootFiles) {
     const stemFromFile = fileName.replace(/\.json$/i, "").trim();
     if (!stemFromFile || !isSafeProjectFolderName(stemFromFile)) {
       skippedFileCount += 1;
-      fileResults.push({ fileName, status: "skipped", reason: "API 이름으로 사용할 수 없는 파일명입니다." });
+      fileResults.push({ fileName: displayPath, status: "skipped", reason: "API 이름으로 사용할 수 없는 파일명입니다." });
       continue;
     }
 
-    const absRoot = join(sourceDir, fileName);
-    const validated = await validateImportJsonFile(absRoot, fileName);
+    const validated = await validateImportJsonFile(absRoot, displayPath);
     if (!validated.ok) {
       skippedFileCount += 1;
       validationIssues.push(validated.issue);
-      fileResults.push({ fileName, status: "failed", reason: validated.issue.replace(/^.*?:\s*/, "") });
+      fileResults.push({ fileName: displayPath, status: "failed", reason: validated.issue.slice(displayPath.length + 2) });
       continue;
     }
     const { raw, configuration } = validated;
@@ -1963,12 +2018,12 @@ async function importLooseJsonFolderAsProject(
     const apiKey = meta.apiKey;
     if (!apiKey) {
       skippedFileCount += 1;
-      fileResults.push({ fileName, status: "skipped", reason: "API 이름을 확인할 수 없습니다." });
+      fileResults.push({ fileName: displayPath, status: "skipped", reason: "API 이름을 확인할 수 없습니다." });
       continue;
     }
     if (usedApiKeys.has(apiKey)) {
       skippedFileCount += 1;
-      fileResults.push({ fileName, status: "skipped", reason: `같은 API(${apiKey})가 이미 포함되어 있습니다.` });
+      fileResults.push({ fileName: displayPath, status: "skipped", reason: `같은 API(${apiKey})가 이미 포함되어 있습니다.` });
       continue;
     }
 
@@ -2002,12 +2057,12 @@ async function importLooseJsonFolderAsProject(
     if (meta.metadataMatched) metadataMappedApiCount += 1;
     else metadataUnmappedTrans.push(meta.tran);
     importedResponseCount += 1;
-    fileResults.push({ fileName, status: "imported" });
+    fileResults.push({ fileName: displayPath, status: "imported" });
   }
 
   if (items.length === 0) {
     await fs.rm(dest, { recursive: true, force: true }).catch(() => {});
-    return { ok: false, error: "no-json-files" };
+    return { ok: false, error: "no-json-files", validationIssues, fileResults };
   }
 
   const manifestDescription =
@@ -2070,41 +2125,40 @@ type MultiFolderImportResult = {
 };
 
 /**
- * 선택한 루트가 JSON 없이 JSON 하위 폴더만 담고 있으면 폴더마다 작업 공간을 분리합니다.
- * 각 하위 폴더 안의 JSON은 해당 작업 공간의 개별 API로 등록됩니다.
+ * 루트 JSON과 하위 폴더의 JSON을 각 더미 폴더에 등록합니다.
  */
 async function importNestedJsonFoldersAsProjects(
   sourceDir: string,
   interfaceSearchRoots: string[],
   rootDisplayName?: string,
-): Promise<MultiFolderImportResult | null> {
+): Promise<MultiFolderImportResult | { ok: false; error: "no-json-files"; validationIssues: string[]; fileResults: ImportFileResult[] } | null> {
   const groups = await collectJsonImportProjectGroups(sourceDir);
   const hasNestedJson = groups.some((group) => group.files.some((file) => dirname(file.absolutePath) !== sourceDir));
   if (!hasNestedJson) return null;
 
   const projects: ProjectManifest[] = [];
   const summaries: ImportSummary[] = [];
-  const resultPrefixes: string[] = [];
+  const validationIssues: string[] = [];
+  const fileResults: ImportFileResult[] = [];
   for (const group of groups) {
     const displayName = group.relativePath
       ? basename(group.projectDirectory)
       : rootDisplayName?.trim() || basename(sourceDir).trim() || "imported-project";
-    const stagedDirectory = await stageJsonImportGroup(group);
-    const result = await importLooseJsonFolderAsProject(stagedDirectory, {
-        projectDisplayName: displayName,
-        interfaceSearchRoots: [group.projectDirectory, sourceDir, ...interfaceSearchRoots],
-        includeNestedFolders: false,
-      })
-      .finally(() => fs.rm(stagedDirectory, { recursive: true, force: true }).catch(() => {}));
-    if (!result.ok) continue;
-    projects.push(result.project);
-    summaries.push(result.summary);
-    resultPrefixes.push(group.relativePath || displayName);
+    const result = await importLooseJsonFolderAsProject(group.projectDirectory, {
+      projectDisplayName: displayName,
+      interfaceSearchRoots: [sourceDir, ...interfaceSearchRoots],
+      files: group.files,
+    });
+    const details = result.ok ? result.summary : result;
+    validationIssues.push(...(details.validationIssues ?? []));
+    fileResults.push(...(details.fileResults ?? []));
+    if (result.ok) {
+      projects.push(result.project);
+      summaries.push(result.summary);
+    }
   }
 
-  if (projects.length === 0) return null;
-  const prefixFileResult = (summary: ImportSummary, folderName: string): ImportFileResult[] =>
-    (summary.fileResults ?? []).map((file) => ({ ...file, fileName: `${folderName}/${file.fileName}` }));
+  if (projects.length === 0) return { ok: false, error: "no-json-files", validationIssues, fileResults };
 
   return {
     ok: true,
@@ -2116,15 +2170,15 @@ async function importNestedJsonFoldersAsProjects(
       projectNames: projects.map((project) => project.name),
       apiCount: summaries.reduce((sum, summary) => sum + summary.apiCount, 0),
       responseCount: summaries.reduce((sum, summary) => sum + summary.responseCount, 0),
-      skippedFileCount: summaries.reduce((sum, summary) => sum + summary.skippedFileCount, 0),
+      skippedFileCount: fileResults.filter((file) => file.status !== "imported").length,
       defaultCount: summaries.reduce((sum, summary) => sum + summary.defaultCount, 0),
       testCount: summaries.reduce((sum, summary) => sum + summary.testCount, 0),
       errorCount: summaries.reduce((sum, summary) => sum + summary.errorCount, 0),
       metadataMappedApiCount: summaries.reduce((sum, summary) => sum + summary.metadataMappedApiCount, 0),
       metadataUnmappedApiCount: summaries.reduce((sum, summary) => sum + summary.metadataUnmappedApiCount, 0),
       metadataUnmappedTrans: [...new Set(summaries.flatMap((summary) => summary.metadataUnmappedTrans))].sort((a, b) => a.localeCompare(b)),
-      validationIssues: summaries.flatMap((summary) => summary.validationIssues ?? []),
-      fileResults: summaries.flatMap((summary, index) => prefixFileResult(summary, resultPrefixes[index])),
+      validationIssues,
+      fileResults,
     },
   };
 }
@@ -2180,8 +2234,8 @@ function normalizeImportSourcePathForCompare(value: string): string {
 async function hasImportedSourceFolder(importSourcePath: string, projectName: string): Promise<boolean> {
   const targetPath = normalizeImportSourcePathForCompare(importSourcePath);
   const targetName = projectName.trim().toLocaleLowerCase();
-  const manifests = await Promise.all((await listDiskProjectRootPaths()).map((root) => readManifest(root)));
-  const projectIds = new Set(manifests.flatMap((manifest) => manifest ? [manifest.id] : []));
+  const manifests = await listDiskProjects();
+  const projectIds = new Set(manifests.map((manifest) => manifest.id));
   try {
     const parsed = JSON.parse(await fs.readFile(getImportSourceRegistryPath(), "utf-8")) as ImportSourceRegistry;
     const saved = parsed.sources?.[targetPath];
@@ -2279,9 +2333,9 @@ function countResponseTypes(rows: ApiResponseRowDisk[]): { defaultCount: number;
 async function analyzeImportDirectory(
   sourceDir: string,
   projectNameOverride?: string,
-  includeNestedFolders = true,
+  groupFiles?: JsonImportFile[],
 ): Promise<Omit<ImportAnalysis, "sessionId"> | { error: string; validationIssues?: string[] }> {
-  const manifestDir = await findProjectDirWithManifest(sourceDir);
+  const manifestDir = groupFiles ? null : await findProjectDirWithManifest(sourceDir);
   if (manifestDir) {
     const manifest = await readManifest(manifestDir);
     if (!manifest) return { error: "invalid-manifest" };
@@ -2298,37 +2352,35 @@ async function analyzeImportDirectory(
     };
   }
 
-  const nestedPlan = includeNestedFolders ? await collectNestedFolderJsonImports(sourceDir) : [];
-  let entries: Dirent[];
-  try {
-    entries = await fs.readdir(sourceDir, { withFileTypes: true });
-  } catch {
-    return { error: "no-json-files" };
-  }
-  const rootJsonNames = entries
-    .filter((entry) => entry.isFile() && entry.name.toLowerCase().endsWith(".json") && entry.name.toLowerCase() !== "project.json")
-    .map((entry) => entry.name)
-    .sort((a, b) => a.localeCompare(b));
+  const nestedPlan = groupFiles ? [] : await collectNestedFolderJsonImports(sourceDir);
+  const rootFiles = groupFiles ?? (await listJsonFileNamesInDirectory(sourceDir)).map((name) => jsonImportFile(sourceDir, name));
+  const rootJsonNames = rootFiles.map((file) => file.fileName);
   const serverDumpFiles = nestedPlan.length === 0 ? detectServerDumpFiles(rootJsonNames) : null;
   const projectName = projectNameOverride?.trim() || basename(sourceDir).trim() || "imported-project";
 
-  if (includeNestedFolders) {
+  if (!groupFiles) {
     const groups = await collectJsonImportProjectGroups(sourceDir);
     const hasNestedJson = groups.some((group) => group.files.some((file) => dirname(file.absolutePath) !== sourceDir));
     if (hasNestedJson) {
       const childAnalyses: Array<Omit<ImportAnalysis, "sessionId">> = [];
+      const validationIssues: string[] = [];
+      let skippedFileCount = 0;
       for (const group of groups) {
         const displayName = group.relativePath ? basename(group.projectDirectory) : projectName;
-        const stagedDirectory = await stageJsonImportGroup(group);
-        const child = await analyzeImportDirectory(stagedDirectory, displayName, false)
-          .finally(() => fs.rm(stagedDirectory, { recursive: true, force: true }).catch(() => {}));
-        if (!("error" in child)) childAnalyses.push(child);
+        const child = await analyzeImportDirectory(group.projectDirectory, displayName, group.files);
+        validationIssues.push(...(child.validationIssues ?? []));
+        if ("error" in child) {
+          skippedFileCount += child.validationIssues?.length ?? 0;
+        } else {
+          childAnalyses.push(child);
+          skippedFileCount += child.skippedFileCount;
+        }
       }
-      if (childAnalyses.length === 0) return { error: "no-json-files" };
+      if (childAnalyses.length === 0) return { error: "no-json-files", validationIssues };
       const projectNames = childAnalyses.map((analysis) => analysis.projectName);
       return {
         detectedFormat: "grouped-json",
-        projectName: projectNames.length > 1 ? `${projectNames[0]} 외 ${projectNames.length - 1}개` : projectNames[0],
+        projectName,
         projectCount: projectNames.length,
         projectNames,
         apiCount: childAnalyses.reduce((sum, analysis) => sum + analysis.apiCount, 0),
@@ -2336,8 +2388,8 @@ async function analyzeImportDirectory(
         defaultCount: childAnalyses.reduce((sum, analysis) => sum + analysis.defaultCount, 0),
         testCount: childAnalyses.reduce((sum, analysis) => sum + analysis.testCount, 0),
         errorCount: childAnalyses.reduce((sum, analysis) => sum + analysis.errorCount, 0),
-        skippedFileCount: childAnalyses.reduce((sum, analysis) => sum + analysis.skippedFileCount, 0),
-        validationIssues: childAnalyses.flatMap((analysis) => analysis.validationIssues ?? []),
+        skippedFileCount,
+        validationIssues,
       };
     }
   }
@@ -2346,14 +2398,14 @@ async function analyzeImportDirectory(
     const grouped = new Map<string, ApiResponseRowDisk[]>();
     let skippedFileCount = 0;
     const validationIssues: string[] = [];
-    for (const fileName of rootJsonNames) {
+    for (const { fileName, absolutePath, displayPath } of rootFiles) {
       const meta = serverDumpFiles.get(fileName);
       if (!meta) {
         skippedFileCount += 1;
-        validationIssues.push(`${fileName}: 파일명에서 트랜 ID와 sourceId를 찾지 못했습니다.`);
+        validationIssues.push(`${displayPath}: 파일명에서 트랜 ID와 sourceId를 찾지 못했습니다.`);
         continue;
       }
-      const validated = await validateImportJsonFile(join(sourceDir, fileName), fileName);
+      const validated = await validateImportJsonFile(absolutePath, displayPath);
       if (!validated.ok) {
         skippedFileCount += 1;
         validationIssues.push(validated.issue);
@@ -2401,8 +2453,8 @@ async function analyzeImportDirectory(
     nestedResponseCount += validInFolder;
   }
   let validRootCount = 0;
-  for (const fileName of rootJsonNames) {
-    const validated = await validateImportJsonFile(join(sourceDir, fileName), fileName);
+  for (const file of rootFiles) {
+    const validated = await validateImportJsonFile(file.absolutePath, file.displayPath);
     if (validated.ok) validRootCount += 1;
     else validationIssues.push(validated.issue);
   }
@@ -2429,30 +2481,24 @@ async function prepareImportPlan(picked: string, interfaceSearchRoots: string[])
 
     let sourcePath: string;
     let projectNameOverride: string | undefined;
-    if (picked.toLowerCase().endsWith(".zip")) {
-      extractValidatedZip(picked, snapshotRoot);
-      sourcePath = snapshotRoot;
-      projectNameOverride = basename(picked).replace(/\.zip$/i, "").trim() || undefined;
-    } else {
-      const stat = await fs.stat(picked);
-      if (stat.isDirectory()) {
+    const stat = await fs.stat(picked);
+    if (stat.isDirectory()) {
+      sourcePath = join(snapshotRoot, "source");
+      await fs.cp(picked, sourcePath, { recursive: true });
+      projectNameOverride = basename(picked).trim() || undefined;
+    } else if (stat.isFile() && picked.toLowerCase().endsWith(".json")) {
+      if (basename(picked).toLowerCase() === "project.json") {
         sourcePath = join(snapshotRoot, "source");
-        await fs.cp(picked, sourcePath, { recursive: true });
-        projectNameOverride = basename(picked).trim() || undefined;
-      } else if (stat.isFile() && picked.toLowerCase().endsWith(".json")) {
-        if (basename(picked).toLowerCase() === "project.json") {
-          sourcePath = join(snapshotRoot, "source");
-          await fs.cp(dirname(picked), sourcePath, { recursive: true });
-        } else {
-          sourcePath = join(snapshotRoot, "source");
-          await fs.mkdir(sourcePath, { recursive: true });
-          await fs.copyFile(picked, join(sourcePath, basename(picked)));
-          projectNameOverride = basename(dirname(picked)).trim() || undefined;
-        }
+        await fs.cp(dirname(picked), sourcePath, { recursive: true });
       } else {
-        await fs.rm(snapshotRoot, { recursive: true, force: true });
-        return { error: "invalid-manifest" };
+        sourcePath = join(snapshotRoot, "source");
+        await fs.mkdir(sourcePath, { recursive: true });
+        await fs.copyFile(picked, join(sourcePath, basename(picked)));
+        projectNameOverride = basename(dirname(picked)).trim() || undefined;
       }
+    } else {
+      await fs.rm(snapshotRoot, { recursive: true, force: true });
+      return { error: "invalid-manifest" };
     }
 
     let analysis: Omit<ImportAnalysis, "sessionId"> | { error: string };
@@ -2485,7 +2531,7 @@ async function prepareImportPlan(picked: string, interfaceSearchRoots: string[])
     return { sourcePath, interfaceSearchRoots, ...(importSourcePath ? { importSourcePath } : {}), snapshotRoot, analysis };
   } catch {
     await fs.rm(snapshotRoot, { recursive: true, force: true }).catch(() => {});
-    return { error: picked.toLowerCase().endsWith(".zip") ? "invalid-zip" : "invalid-manifest" };
+    return { error: "invalid-manifest" };
   }
 }
 
@@ -2497,14 +2543,68 @@ type LegacyRow = {
   updatedAt?: string;
   isFavorite?: boolean;
   folderName?: string;
+  apis?: StoredApiEntry[];
+  responses?: Record<string, ApiResponseRowDisk[]>;
+  linkedClients?: LinkedClientEntry[];
+  apiMetadataSources?: string[];
 };
+
+async function copyBrowserFolders(legacy: LegacyRow[], progress: BrowserFolderCheckpoint): Promise<number> {
+  if (!legacy.length) return 0;
+  await ensureProjectsRoot();
+  const root = getProjectsRoot();
+  const existingIds = new Set((await listDiskProjects()).map((manifest) => manifest.id));
+  let count = 0;
+  for (const [index, row] of legacy.entries()) {
+    if (!row || typeof row.name !== "string" || !row.name.trim()) continue;
+    const id =
+      typeof row.id === "string" && row.id
+        ? row.id
+        : `legacy-${createHash("sha256")
+            .update(JSON.stringify([index, row.name]))
+            .digest("hex")}`;
+    if (progress.done.has(id)) continue;
+    if (existingIds.has(id)) {
+      await progress.record(id);
+      continue;
+    }
+    const folderName = await uniqueFolderName(root, slugify(row.folderName || row.name));
+    const name = await uniqueProjectDisplayName(root, row.name);
+    const now = new Date().toISOString();
+    const manifest: ProjectManifest = {
+      version: PROJECT_MANIFEST_VERSION,
+      id,
+      name,
+      folderName,
+      description: typeof row.description === "string" ? row.description : "",
+      createdAt: row.createdAt || now,
+      updatedAt: row.updatedAt || now,
+      isFavorite: Boolean(row.isFavorite),
+      linkedClients: coerceLinkedClients(row.linkedClients),
+      ...(row.apiMetadataSources?.length ? { apiMetadataSources: row.apiMetadataSources } : {}),
+    };
+    const stage = await fs.mkdtemp(join(app.getPath("userData"), ".legacy-browser-folder-"));
+    try {
+      await fs.writeFile(join(stage, "project.json"), JSON.stringify(manifest, null, 2), "utf8");
+      const apis = (row.apis ?? []).map(normalizeApisIndexItem).filter((item) => item !== null);
+      await writeApisIndex(stage, apis);
+      if (row.responses) await writeApiResponsesStore(stage, row.responses);
+      await fs.rename(stage, join(root, folderName));
+    } finally {
+      await fs.rm(stage, { recursive: true, force: true });
+    }
+    await progress.record(id);
+    existingIds.add(id);
+    count++;
+  }
+  return count;
+}
 
 export function registerProjectFsIpc(): void {
   ipcMain.removeHandler("project-fs:list");
   ipcMain.removeHandler("project-fs:create");
   ipcMain.removeHandler("project-fs:updateFavorite");
   ipcMain.removeHandler("project-fs:export");
-  ipcMain.removeHandler("project-fs:exportZip");
   ipcMain.removeHandler("project-fs:import");
   ipcMain.removeHandler("project-fs:analyzeImport");
   ipcMain.removeHandler("project-fs:executeImport");
@@ -2538,7 +2638,7 @@ export function registerProjectFsIpc(): void {
 
   ipcMain.handle("project-fs:pickServerDirectory", async (event) => {
     const parentWindow = BrowserWindow.fromWebContents(event.sender);
-    const options = { title: "서버 프로젝트 폴더 선택", properties: ["openDirectory"] as Array<"openDirectory"> };
+    const options = { title: "실제 서버 코드 폴더 선택", properties: ["openDirectory"] as Array<"openDirectory"> };
     const result = parentWindow
       ? await dialog.showOpenDialog(parentWindow, options)
       : await dialog.showOpenDialog(options);
@@ -2645,8 +2745,10 @@ export function registerProjectFsIpc(): void {
   > => {
     try {
       const next = await mergeAppProxyConfigDisk(partial);
-      const { applyMockProxyFromConfig } = await import("./mock-proxy-server");
-      await applyMockProxyFromConfig();
+      if (!isResponseSettingsUpdate(partial)) {
+        const { applyMockProxyFromConfig } = await import("./mock-proxy-server");
+        await applyMockProxyFromConfig();
+      }
       return { ok: true as const, config: next };
     } catch {
       return { ok: false as const, error: "save-failed" };
@@ -2658,7 +2760,7 @@ export function registerProjectFsIpc(): void {
     | { ok: false; error: string }
   > => {
     try {
-      // 실행 중인 요청 연결과 DataForge가 시작한 프로젝트 서버부터 안전하게 중지한다.
+      // 실행 중인 요청 연결과 DummyBridge가 시작한 프로젝트 서버부터 안전하게 중지한다.
       await mergeAppProxyConfigDisk({
         proxyServer: { enabled: false },
         interceptGateway: { enabled: false, autoStartUpstream: false },
@@ -2718,8 +2820,11 @@ export function registerProjectFsIpc(): void {
       }
       pendingImportSessions.clear();
 
+      await browserFolderMigration?.catch(() => undefined);
+      await finishLegacyMigrationAfterReset(app.getPath("userData"));
       const projectsRoot = getProjectsRoot();
       await fs.rm(projectsRoot, { recursive: true, force: true });
+      responseFiles.clear();
       await fs.mkdir(projectsRoot, { recursive: true });
       await Promise.all([
         fs.rm(getAppProxyConfigPath(), { force: true }),
@@ -2727,7 +2832,7 @@ export function registerProjectFsIpc(): void {
         fs.rm(join(app.getPath("userData"), "import-interface-source.json"), { force: true }),
         fs.rm(getImportSourceRegistryPath(), { force: true }),
       ]);
-      await fs.writeFile(getAppProxyConfigPath(), JSON.stringify(defaultAppProxyConfig(), null, 2), "utf-8");
+      await updateAppProxyConfigDisk(defaultAppProxyConfig);
       return { ok: true as const, restored: restored.restored };
     } catch (error) {
       return { ok: false as const, error: error instanceof Error ? error.message : "reset-all-failed" };
@@ -2854,31 +2959,6 @@ export function registerProjectFsIpc(): void {
     return { ok: true as const, path: dest };
   });
 
-  ipcMain.handle("project-fs:exportZip", async (_e, folderName: string) => {
-    const root = getProjectsRoot();
-    const src = join(root, folderName);
-    const cur = await readManifest(src);
-    if (!cur) return { ok: false as const, error: "not-found" };
-
-    const { canceled, filePaths } = await dialog.showOpenDialog({
-      title: "ZIP을 저장할 폴더 선택",
-      properties: ["openDirectory", "createDirectory"],
-    });
-    if (canceled || !filePaths[0]) return { ok: false as const, error: "cancelled" };
-
-    const outPath = await uniqueZipPathInDir(filePaths[0], safeZipFileBaseName(cur.name));
-
-    try {
-      const zip = new AdmZip();
-      zip.addLocalFolder(src, "");
-      zip.writeZip(outPath);
-    } catch {
-      return { ok: false as const, error: "zip-write-failed" };
-    }
-
-    return { ok: true as const, path: outPath };
-  });
-
   const importPickedSource = async (
     picked: string,
     interfaceSearchRoots: string[] = [],
@@ -2888,78 +2968,42 @@ export function registerProjectFsIpc(): void {
     let srcDir = picked;
     let cleanupTmp: string | null = null;
 
-    if (picked.toLowerCase().endsWith(".zip")) {
-      try {
-        const tmpRoot = join(tmpdir(), `df-import-${randomUUID()}`);
-        await fs.mkdir(tmpRoot, { recursive: true });
-        cleanupTmp = tmpRoot;
-        extractValidatedZip(picked, tmpRoot);
-        const found = await findProjectDirWithManifest(tmpRoot);
-        if (!found) {
-          let zipTitle = basename(picked);
-          if (zipTitle.toLowerCase().endsWith(".zip")) zipTitle = zipTitle.slice(0, -4);
-          const split = await importNestedJsonFoldersAsProjects(tmpRoot, interfaceSearchRoots, zipTitle);
-          if (split) {
-            await fs.rm(tmpRoot, { recursive: true, force: true }).catch(() => {});
-            cleanupTmp = null;
-            return split;
-          }
-          const loose = await importLooseJsonFolderAsProject(tmpRoot, {
-            projectDisplayName: zipTitle.trim() || undefined,
-            interfaceSearchRoots,
-          });
-          await fs.rm(tmpRoot, { recursive: true, force: true }).catch(() => {});
-          cleanupTmp = null;
-          if (loose.ok) return { ok: true as const, project: loose.project, summary: loose.summary };
-          if (loose.error === "duplicate-name") return { ok: false as const, error: "duplicate-name" };
-          if (loose.error === "no-json-files") return { ok: false as const, error: "no-json-files" };
-          return { ok: false as const, error: "invalid-manifest" };
-        }
-        srcDir = found;
-      } catch {
-        if (cleanupTmp) await fs.rm(cleanupTmp, { recursive: true, force: true }).catch(() => {});
-        return { ok: false as const, error: "invalid-zip" };
-      }
-    } else {
-      try {
-        const st = await fs.stat(picked);
-        if (st.isDirectory()) {
-          const nested = await findProjectDirWithManifest(picked);
-          srcDir = nested ?? picked;
-        } else if (st.isFile()) {
-          const fn = basename(picked);
-          if (fn.toLowerCase() === "project.json") {
-            srcDir = dirname(picked);
-          } else if (picked.toLowerCase().endsWith(".json")) {
-            const rawFile = await fs.readFile(picked, "utf-8");
-            let parsed: unknown;
-            try {
-              parsed = JSON.parse(rawFile);
-            } catch {
-              return { ok: false as const, error: "invalid-manifest" };
-            }
-            const shell = manifestFromJsonFilePayload(parsed);
-            if (!shell) {
-              return { ok: false as const, error: "invalid-manifest" };
-            }
-            const tmpRoot = join(tmpdir(), `df-import-${randomUUID()}`);
-            cleanupTmp = tmpRoot;
-            await fs.mkdir(join(tmpRoot, "apis"), { recursive: true });
-            await fs.writeFile(join(tmpRoot, "project.json"), JSON.stringify(shell, null, 2), "utf-8");
-            await fs.writeFile(join(tmpRoot, "apis", "index.json"), "[]", "utf-8");
-            await fs.writeFile(
-              join(tmpRoot, "apis", "responses-store.json"),
-              JSON.stringify({ version: 1, byApiName: {} }, null, 2),
-              "utf-8",
-            );
-            srcDir = tmpRoot;
-          } else {
+    try {
+      const st = await fs.stat(picked);
+      if (st.isDirectory()) {
+        const nested = await findProjectDirWithManifest(picked);
+        srcDir = nested ?? picked;
+      } else if (st.isFile()) {
+        const fn = basename(picked);
+        if (fn.toLowerCase() === "project.json") {
+          srcDir = dirname(picked);
+        } else if (picked.toLowerCase().endsWith(".json")) {
+          const rawFile = await fs.readFile(picked, "utf-8");
+          let parsed: unknown;
+          try {
+            parsed = JSON.parse(rawFile);
+          } catch {
             return { ok: false as const, error: "invalid-manifest" };
           }
+          const shell = manifestFromJsonFilePayload(parsed);
+          if (!shell) return { ok: false as const, error: "invalid-manifest" };
+          const tmpRoot = join(tmpdir(), `df-import-${randomUUID()}`);
+          cleanupTmp = tmpRoot;
+          await fs.mkdir(join(tmpRoot, "apis"), { recursive: true });
+          await fs.writeFile(join(tmpRoot, "project.json"), JSON.stringify(shell, null, 2), "utf-8");
+          await fs.writeFile(join(tmpRoot, "apis", "index.json"), "[]", "utf-8");
+          await fs.writeFile(
+            join(tmpRoot, "apis", "responses-store.json"),
+            JSON.stringify({ version: 1, byApiName: {} }, null, 2),
+            "utf-8",
+          );
+          srcDir = tmpRoot;
+        } else {
+          return { ok: false as const, error: "invalid-manifest" };
         }
-      } catch {
-        return { ok: false as const, error: "invalid-manifest" };
       }
+    } catch {
+      return { ok: false as const, error: "invalid-manifest" };
     }
 
     const incoming = await readManifest(srcDir);
@@ -3023,17 +3067,22 @@ export function registerProjectFsIpc(): void {
     return { ok: true as const, project: imported };
   };
 
-  ipcMain.handle("project-fs:analyzeImport", async (_e, sourceKind: unknown) => {
+  ipcMain.handle("project-fs:analyzeImport", async (event) => {
+    const reportProgress = (percent: number, label: string): void => {
+      if (!event.sender.isDestroyed()) event.sender.send("project-fs:importProgress", { percent, label });
+    };
     clearExpiredImportSessions();
-    const picked = await pickImportSourcePath(sourceKind === "file" || sourceKind === "folder" ? sourceKind : undefined);
+    reportProgress(5, "가져올 데이터를 선택해 주세요.");
+    const picked = await pickImportSourcePath();
     if (!picked) return { ok: false as const, error: "cancelled" };
-    if (sourceKind === "folder") {
-      const importSourcePath = await fs.realpath(picked).catch(() => picked);
-      if (await hasImportedSourceFolder(importSourcePath, basename(picked))) {
-        return { ok: false as const, error: "duplicate-source-folder" };
-      }
+    reportProgress(15, "선택한 폴더를 확인하고 있습니다.");
+    const importSourcePath = await fs.realpath(picked).catch(() => picked);
+    if (await hasImportedSourceFolder(importSourcePath, basename(picked))) {
+      return { ok: false as const, error: "duplicate-source-folder" };
     }
+    reportProgress(25, "API 정보와 JSON 파일을 찾고 있습니다.");
     const interfaceSearchRoots = await resolveImportInterfaceSearchRoots(picked);
+    reportProgress(35, "가져올 데이터를 안전하게 준비하고 있습니다.");
     const plan = await prepareImportPlan(picked, interfaceSearchRoots);
     if ("error" in plan) return { ok: false as const, error: plan.error, validationIssues: plan.validationIssues };
     if (plan.importSourcePath && await hasImportedSourceFolder(plan.importSourcePath, plan.analysis.projectName)) {
@@ -3042,24 +3091,31 @@ export function registerProjectFsIpc(): void {
     }
     const sessionId = randomUUID();
     pendingImportSessions.set(sessionId, { plan, createdAt: Date.now() });
+    reportProgress(55, `${plan.analysis.responseCount}개 응답을 확인했습니다.`);
     return { ok: true as const, analysis: { sessionId, ...plan.analysis } satisfies ImportAnalysis };
   });
 
-  ipcMain.handle("project-fs:executeImport", async (_e, sessionId: unknown) => {
+  ipcMain.handle("project-fs:executeImport", async (event, sessionId: unknown) => {
+    const reportProgress = (percent: number, label: string): void => {
+      if (!event.sender.isDestroyed()) event.sender.send("project-fs:importProgress", { percent, label });
+    };
     clearExpiredImportSessions();
     const id = typeof sessionId === "string" ? sessionId.trim() : "";
     const session = id ? pendingImportSessions.get(id) : undefined;
     if (!session) return { ok: false as const, error: "import-session-not-found" };
     pendingImportSessions.delete(id);
     try {
+      reportProgress(65, "더미 폴더와 API를 생성하고 있습니다.");
       const result = await importPickedSource(
         session.plan.sourcePath,
         session.plan.interfaceSearchRoots,
         session.plan.analysis.projectName,
       );
+      reportProgress(88, "가져온 응답을 저장하고 있습니다.");
       if (result.ok && session.plan.importSourcePath) {
         await rememberImportedSourceFolder(session.plan.importSourcePath, result.project);
       }
+      reportProgress(100, "더미 데이터 가져오기가 완료되었습니다.");
       if (result.ok && !("summary" in result)) return { ...result, summary: session.plan.analysis };
       return result;
     } finally {
@@ -3082,37 +3138,13 @@ export function registerProjectFsIpc(): void {
     return importPickedSource(picked);
   });
 
-  ipcMain.handle("project-fs:migrateFromLegacy", async (_e, legacy: LegacyRow[]) => {
-    if (!Array.isArray(legacy) || legacy.length === 0) return { ok: true as const, count: 0 };
-
-    await ensureProjectsRoot();
-    const root = getProjectsRoot();
-    let count = 0;
-
-    for (const row of legacy) {
-      if (!row.name || typeof row.name !== "string") continue;
-      const folderName = await uniqueFolderName(root, slugify(row.folderName || row.name));
-      const projectRoot = join(root, folderName);
-      await fs.mkdir(join(projectRoot, "apis"), { recursive: true });
-
-      const now = new Date().toISOString();
-      const manifest: ProjectManifest = {
-        version: PROJECT_MANIFEST_VERSION,
-        id: typeof row.id === "string" && row.id ? row.id : randomUUID(),
-        name: row.name.trim(),
-        description: typeof row.description === "string" ? row.description : "",
-        createdAt: typeof row.createdAt === "string" ? row.createdAt : now,
-        updatedAt: typeof row.updatedAt === "string" ? row.updatedAt : now,
-        isFavorite: Boolean(row.isFavorite),
-        folderName,
-      };
-
-      await fs.writeFile(join(projectRoot, "project.json"), JSON.stringify(manifest, null, 2), "utf-8");
-      await fs.writeFile(join(projectRoot, "apis", "index.json"), JSON.stringify([], null, 2), "utf-8");
-      count++;
-    }
-
-    return { ok: true as const, count };
+  let browserFolderMigration: ReturnType<typeof migrateBrowserFoldersOnce> | undefined;
+  ipcMain.handle("project-fs:migrateFromLegacy", (_event, legacy: LegacyRow[]) => {
+    if (!Array.isArray(legacy)) return { ok: false, error: "invalid-folder-list" };
+    browserFolderMigration ??= migrateBrowserFoldersOnce(app.getPath("userData"), (progress) => copyBrowserFolders(legacy, progress)).finally(() => {
+      browserFolderMigration = undefined;
+    });
+    return browserFolderMigration;
   });
 
   ipcMain.handle("project-fs:getRootPath", async () => getProjectsRoot());
@@ -3334,13 +3366,14 @@ export function registerProjectFsIpc(): void {
         const nextManifest: ProjectManifest = { ...manifest, updatedAt: now };
         await fs.writeFile(join(projectRoot, "project.json"), JSON.stringify(nextManifest, null, 2), "utf-8");
         if (renamed.size > 0) {
-          const config = await readAppProxyConfigDisk();
-          const active = { ...(config.mockActiveApiResponses ?? {}) };
-          for (const [oldName, newName] of renamed) {
-            if (active[oldName] && !active[newName]) active[newName] = active[oldName];
-            delete active[oldName];
-          }
-          await mergeAppProxyConfigDisk({ mockActiveApiResponses: active });
+          await updateAppProxyConfigDisk((config) => {
+            const active = { ...config.mockActiveApiResponses };
+            for (const [oldName, newName] of renamed) {
+              if (active[oldName] && !active[newName]) active[newName] = active[oldName];
+              delete active[oldName];
+            }
+            return { ...config, mockActiveApiResponses: active };
+          });
         }
       }
 
@@ -3382,10 +3415,10 @@ export function registerProjectFsIpc(): void {
     if (!(await readManifest(projectRoot))) {
       return { version: API_RESPONSES_STORE_VERSION, byApiName: {} };
     }
-    return readApiResponsesStore(projectRoot);
+    return readResponsesStoreFromDisk(await describeResponseStore(projectRoot));
   });
 
-  ipcMain.handle("project-fs:upsertApiResponse", async (_e, folderName: unknown, apiName: unknown, payload: unknown) => {
+  ipcMain.handle("project-fs:upsertApiResponse", async (_e, folderName: unknown, apiName: unknown, payload: unknown, target: unknown) => {
     const fname = typeof folderName === "string" ? folderName.trim() : "";
     if (!fname || !isSafeProjectFolderName(fname)) return { ok: false as const, error: "invalid-folder" };
 
@@ -3406,6 +3439,9 @@ export function registerProjectFsIpc(): void {
     const projectRoot = join(root, fname);
     const manifest = await readManifest(projectRoot);
     if (!manifest) return { ok: false as const, error: "not-found" };
+    if (!(await matchesResponseTarget(projectRoot, manifest.id, api, target))) {
+      return { ok: false as const, error: "api-target-changed" };
+    }
 
     const store = await readApiResponsesStore(projectRoot);
     const list = [...(store.byApiName[api] ?? [])];
@@ -3470,12 +3506,12 @@ export function registerProjectFsIpc(): void {
     await writeApiResponsesStore(projectRoot, store.byApiName);
 
     const nextManifest: ProjectManifest = { ...manifest, updatedAt: now };
-    await fs.writeFile(join(projectRoot, "project.json"), JSON.stringify(nextManifest, null, 2), "utf-8");
+    await writeJsonAtomically(join(projectRoot, "project.json"), nextManifest);
 
     return { ok: true as const, value: outValue };
   });
 
-  ipcMain.handle("project-fs:deleteApiResponse", async (_e, folderName: unknown, apiName: unknown, responseValue: unknown) => {
+  ipcMain.handle("project-fs:deleteApiResponse", async (_e, folderName: unknown, apiName: unknown, responseValue: unknown, target: unknown) => {
     const fname = typeof folderName === "string" ? folderName.trim() : "";
     if (!fname || !isSafeProjectFolderName(fname)) return { ok: false as const, error: "invalid-folder" };
 
@@ -3489,6 +3525,9 @@ export function registerProjectFsIpc(): void {
     const projectRoot = join(root, fname);
     const manifest = await readManifest(projectRoot);
     if (!manifest) return { ok: false as const, error: "not-found" };
+    if (!(await matchesResponseTarget(projectRoot, manifest.id, api, target))) {
+      return { ok: false as const, error: "api-target-changed" };
+    }
 
     const store = await readApiResponsesStore(projectRoot);
     const list = [...(store.byApiName[api] ?? [])];
@@ -3504,7 +3543,7 @@ export function registerProjectFsIpc(): void {
 
     const now = new Date().toISOString();
     const nextManifest: ProjectManifest = { ...manifest, updatedAt: now };
-    await fs.writeFile(join(projectRoot, "project.json"), JSON.stringify(nextManifest, null, 2), "utf-8");
+    await writeJsonAtomically(join(projectRoot, "project.json"), nextManifest);
 
     return { ok: true as const };
   });
@@ -3585,11 +3624,20 @@ export function registerProjectFsIpc(): void {
     if (!name || !isSafeProjectFolderName(name)) return { ok: false as const, error: "invalid-folder" };
     const root = getProjectsRoot();
     const projectRoot = join(root, name);
+    let projectId: string | undefined;
     try {
+      await browserFolderMigration?.catch(() => undefined);
+      projectId = (await readManifest(projectRoot))?.id;
+      await rememberFolderDeletion(app.getPath("userData"), projectId);
       await fs.rm(projectRoot, { recursive: true, force: true });
+      responseFiles.delete(projectRoot);
     } catch {
       return { ok: false as const, error: "io-error" };
     }
+    await updateAppProxyConfigDisk((config) => {
+      forgetMockFolder(config, projectId, name);
+      return config;
+    });
     return { ok: true as const };
   });
 }

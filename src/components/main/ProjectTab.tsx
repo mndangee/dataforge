@@ -6,7 +6,7 @@ export interface ProjectTabProps {
 }
 
 const tabs: { value: ProjectTabValue; label: string }[] = [
-  { value: "all", label: "모든 프로젝트" },
+  { value: "all", label: "모든 더미 폴더" },
   { value: "favorites", label: "즐겨찾기" },
 ];
 

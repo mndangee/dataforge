@@ -18,9 +18,7 @@ export interface HeaderProps {
   variant?: HeaderVariant;
   /** 서비스/페이지 타이틀 (메인: "Project Management", 서브: 프로젝트명) */
   title: string;
-  /** 메인 전용: 신규 프로젝트 생성 버튼 클릭 시 */
-  onCreateProject?: () => void;
-  /** 메인 전용: 「새 프로젝트 만들기」 왼쪽에 표시되는 가져오기 (선택) */
+  /** 홈에서 더미 데이터 폴더 가져오기를 시작합니다. */
   onImportProject?: () => void;
   importBusy?: boolean;
   /** 서브 전용: 검색 입력 시 (선택) */
@@ -39,18 +37,11 @@ export default function Header({ className = "", variant = "sub", ...props }: He
         {inner(
           <>
             <div className="typo-title-3 text-label-normal">{props.title}</div>
-            {(props.onImportProject != null || props.onCreateProject != null) && (
+            {props.onImportProject != null && (
               <div className="flex shrink-0 flex-wrap items-center justify-end gap-3">
-                {props.onCreateProject != null && (
-                  <Btn category="secondary" variant size="medium" onClick={props.onCreateProject} width={MAIN_HEADER_ACTION_BTN_WIDTH}>
-                    빈 프로젝트 만들기
-                  </Btn>
-                )}
-                {props.onImportProject != null && (
-                  <Btn category="primary" size="medium" width={MAIN_HEADER_ACTION_BTN_WIDTH} disabled={props.importBusy} onClick={props.onImportProject}>
-                    {props.importBusy ? "가져오는 중..." : "더미 데이터 가져오기"}
-                  </Btn>
-                )}
+                <Btn category="primary" size="medium" width={MAIN_HEADER_ACTION_BTN_WIDTH} disabled={props.importBusy} onClick={props.onImportProject}>
+                  {props.importBusy ? "가져오는 중..." : "더미 데이터 가져오기"}
+                </Btn>
               </div>
             )}
           </>,

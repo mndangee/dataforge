@@ -6,50 +6,34 @@ import { useEffect, useMemo, useState } from "react";
 // Assets
 import FillStarIcon from "@/assets/svg/FillStarIcon";
 import StarIcon from "@/assets/svg/StarIcon";
-import PlusIcon from "@/assets/svg/PlusIcon";
 import ToggleNaviIcon from "@/assets/svg/ToggleNaviIcon";
 import NavigationTopHomeIcon from "@/assets/svg/NavigationTopHomeIcon";
 
 // Components
 import Input from "@/components/common/Input";
-import Btn from "@/components/common/Btn";
 
 // Hooks
 import useInput from "@/hooks/useInput";
 
 // Libs
 import { getApiResponseGroups, type ApiResponseItem } from "@/libs/datadummy/api";
-import { getAppPathname, getAppSearchParams } from "@/libs/app-navigation";
-import {
-  getEndpointsForProject,
-  getProjectForApiName,
-  getProjectHref,
-  getProjectRouteSlug,
-  getStoredProjects,
-  PROJECT_APIS_CHANGED_EVENT,
-  PROJECTS_CHANGED_EVENT,
-  requestOpenCreateProjectModal,
-} from "@/libs/projects/store";
+import { getAppSearchParams } from "@/libs/app-navigation";
+import { getEndpointsForProject, getProjectHref, getProjectRouteSlug, getStoredProjects, PROJECT_APIS_CHANGED_EVENT, PROJECTS_CHANGED_EVENT } from "@/libs/projects/store";
 
 // Types
 import type { Project } from "@/types";
+import type { ProjectApi } from "@/libs/projects/api-identity";
+import { getApiDetailHref, getApiEditorHref } from "@/libs/projects/api-route";
 
 export interface NavigationProps {
   /** 현재 선택된 프로젝트 slug (경로용, 예: "e-commerce-mock"). 일치하는 항목을 활성 스타일로 표시 */
   activeProjectSlug?: string | null;
-  currentApiName?: string | null;
-  /** `/api/json` 편집 화면에서 쿼리의 apiName과 맞춰 응답 그룹(LNB) 표시 */
-  jsonEditorApiName?: string | null;
-  /** "+ New Project" 클릭 시 */
-  onNewProject?: () => void;
+  api?: ProjectApi;
+  editingResponses?: boolean;
 }
 
-function jsonEditorHref(apiName: string, item: ApiResponseItem, editorType: "default" | "test" | "error") {
-  return `/api/json?state=edit&apiName=${encodeURIComponent(apiName)}&type=${editorType}&responseValue=${encodeURIComponent(item.value)}`;
-}
-
-function JsonEditorResponseNav({ apiName, searchQuery }: { apiName: string; searchQuery: string }) {
-  const { localResponses, testResponses, errorResponses } = getApiResponseGroups(apiName);
+function JsonEditorResponseNav({ api, searchQuery }: { api: ProjectApi; searchQuery: string }): React.JSX.Element {
+  const { localResponses, testResponses, errorResponses } = getApiResponseGroups(api);
   const searchParams = typeof window !== "undefined" ? getAppSearchParams() : null;
   const currentResponseValue = searchParams?.get("responseValue") ?? "";
   const currentType = searchParams?.get("type") ?? "default";
@@ -70,7 +54,7 @@ function JsonEditorResponseNav({ apiName, searchQuery }: { apiName: string; sear
       <div className="typo-caption-1 text-label-assistant mb-3 px-1 font-medium tracking-wide">{sectionTitle}</div>
       <div className="flex flex-col gap-1.5">
         {items.map((item) => {
-          const href = jsonEditorHref(apiName, item, editorType);
+          const href = getApiEditorHref(api.project.id, api.endpoint, editorType, item.value);
           const isActive = currentResponseValue === item.value && currentType === editorType;
           return (
             <a
@@ -99,21 +83,18 @@ function JsonEditorResponseNav({ apiName, searchQuery }: { apiName: string; sear
   );
 }
 
-export default function Navigation({ activeProjectSlug = null, currentApiName = null, jsonEditorApiName = null }: NavigationProps) {
+export default function Navigation({ activeProjectSlug = null, api, editingResponses = false }: NavigationProps) {
   const [isNavOpen, setIsNavOpen] = useState(true);
   const [navProjects, setNavProjects] = useState<Project[]>([]);
   /** 페이지 이동 없이 LNB 프로젝트 목록만 즐겨찾기로 좁힘 */
-  const [favoritesOnlyInNav, setFavoritesOnlyInNav] = useState(false);
+  const [favoritesOnlyInNav, setFavoritesOnlyInNav] = useState(true);
   const [apisTick, setApisTick] = useState(0);
 
   const navSearchInput = useInput();
-  const pathname = typeof window !== "undefined" ? getAppPathname() : "";
-  const isApiJsonPage = pathname === "/api/json";
-  const isApiDetailRoute = pathname.startsWith("/api/") && !isApiJsonPage;
-  const fallbackApiName = isApiDetailRoute ? decodeURIComponent(pathname.replace("/api/", "")) : null;
-  const resolvedApiName = currentApiName ?? fallbackApiName;
-  const currentApiProject = resolvedApiName ? getProjectForApiName(resolvedApiName) : null;
-  const apiEndpointItems = useMemo(() => (currentApiProject ? getEndpointsForProject(currentApiProject.id) : []), [currentApiProject?.id, resolvedApiName, apisTick]);
+  const isApiJsonPage = editingResponses;
+  const isApiDetailRoute = Boolean(api && !editingResponses);
+  const projectId = api?.project.id;
+  const apiEndpointItems = useMemo(() => (projectId ? getEndpointsForProject(projectId) : []), [projectId, apisTick]);
   const filteredApiEndpointItems = useMemo(() => {
     if (!isApiDetailRoute) return apiEndpointItems;
     const q = navSearchInput.value.trim().toLowerCase();
@@ -128,7 +109,20 @@ export default function Navigation({ activeProjectSlug = null, currentApiName = 
 
   const showProjectListInNav = !isApiJsonPage && !isApiDetailRoute;
   const hasFavoriteProjects = navProjects.some((p) => p.isFavorite);
-  const projectsForNav = showProjectListInNav && favoritesOnlyInNav ? (hasFavoriteProjects ? navProjects.filter((p) => p.isFavorite) : []) : navProjects;
+  const projectsForNav = useMemo(() => {
+    const ordered = [...navProjects].sort(
+      (a, b) => Number(b.isFavorite) - Number(a.isFavorite) || new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime(),
+    );
+    const favoriteFiltered = showProjectListInNav && favoritesOnlyInNav && hasFavoriteProjects
+      ? ordered.filter((project) => project.isFavorite)
+      : ordered;
+    if (!showProjectListInNav) return favoriteFiltered;
+    const query = navSearchInput.value.trim().toLowerCase();
+    if (!query) return favoriteFiltered;
+    return favoriteFiltered.filter((project) =>
+      [project.name, project.description, project.folderName].some((value) => value?.toLowerCase().includes(query)),
+    );
+  }, [favoritesOnlyInNav, hasFavoriteProjects, navProjects, navSearchInput.value, showProjectListInNav]);
 
   useEffect(() => {
     const load = () => setNavProjects(getStoredProjects());
@@ -169,7 +163,7 @@ export default function Navigation({ activeProjectSlug = null, currentApiName = 
             {showProjectListInNav ? (
               <button
                 type="button"
-                aria-label="즐겨찾기 프로젝트만 보기"
+                aria-label="즐겨찾기 더미 폴더만 보기"
                 aria-pressed={favoritesOnlyInNav}
                 onClick={() => setFavoritesOnlyInNav((v) => !v)}
                 className={`rounded-md p-2 transition-colors hover:bg-white/10 ${favoritesOnlyInNav ? "" : "text-label-assistant hover:text-label-common"}`}
@@ -196,7 +190,7 @@ export default function Navigation({ activeProjectSlug = null, currentApiName = 
             {showProjectListInNav ? (
               <button
                 type="button"
-                aria-label="즐겨찾기 프로젝트만 보기"
+                aria-label="즐겨찾기 더미 폴더만 보기"
                 aria-pressed={favoritesOnlyInNav}
                 onClick={() => setFavoritesOnlyInNav((v) => !v)}
                 className={`rounded-md p-1.5 transition-colors hover:bg-white/10 ${favoritesOnlyInNav ? "" : "text-label-assistant hover:text-label-common"}`}
@@ -224,22 +218,22 @@ export default function Navigation({ activeProjectSlug = null, currentApiName = 
 
           {/* 프로젝트 목록 — 뷰포트(최대 1080px) 높이 초과 시 이 영역만 스크롤 */}
           <div className="ds-scrollbar-dark flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-y-contain">
-            {isApiJsonPage && jsonEditorApiName ? (
-              <JsonEditorResponseNav apiName={jsonEditorApiName} searchQuery={navSearchInput.value} />
-            ) : isApiDetailRoute && resolvedApiName ? (
+            {isApiJsonPage && api ? (
+              <JsonEditorResponseNav api={api} searchQuery={navSearchInput.value} />
+            ) : isApiDetailRoute && api ? (
               <div className="flex flex-col gap-2">
                 {apiEndpointItems.length > 0 && filteredApiEndpointItems.length === 0 ? (
                   <p className="typo-body-2-normal text-label-assistant px-5 py-4 text-center">검색과 일치하는 API가 없습니다.</p>
                 ) : (
                   filteredApiEndpointItems.map((item) => {
-                    const isItemActive = item.name === resolvedApiName;
+                    const isItemActive = item.id === api.endpoint.id;
                     const callFn = item.tran?.trim() || "—";
                     const apiTitle = item.name || "—";
                     const lineClass = `${isItemActive ? "text-[#13A4EC]" : "text-label-assistant"}`;
                     return (
                       <a
                         key={item.id}
-                        href={`/api/${encodeURIComponent(item.name)}`}
+                        href={getApiDetailHref(api.project.id, item)}
                         title={`${callFn} · ${apiTitle}${item.description ? ` — ${item.description}` : ""}`}
                         className={`rounded-3 block min-w-0 px-5 py-4 no-underline transition-colors ${
                           isItemActive ? "bg-[#13A4EC]/10" : "text-label-common bg-white/5 hover:bg-white/10"
@@ -285,13 +279,6 @@ export default function Navigation({ activeProjectSlug = null, currentApiName = 
             )}
           </div>
 
-          {!isApiDetailRoute && !isApiJsonPage && (
-            <div className="shrink-0">
-              <Btn category="primary" size="medium" startIcon={<PlusIcon />} onClick={() => requestOpenCreateProjectModal({ anchorMain: true })} width="100%">
-                빈 프로젝트 만들기
-              </Btn>
-            </div>
-          )}
         </div>
       )}
     </div>

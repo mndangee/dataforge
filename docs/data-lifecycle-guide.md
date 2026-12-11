@@ -12,7 +12,7 @@
 
 | 구분 | 언제? | 실제 저장 |
 |------|--------|-----------|
-| **A. 디스크 (Electron)** | `window.api.projects` 가 있거나, `ipcRenderer.invoke("project-fs:…")` 를 쓸 수 있을 때 | `{userData}/DataForge-projects/{폴더명}/project.json` 등 |
+| **A. 디스크 (Electron)** | `window.api.projects` 가 있거나, `ipcRenderer.invoke("project-fs:…")` 를 쓸 수 있을 때 | `{userData}/DummyBridge-projects/{폴더명}/project.json` 등 |
 | **B. localStorage 폴백** | 위 API가 없을 때 (브라우저만 띄운 경우 등) | 프로젝트 저장 키에 JSON 배열 통째로 |
 
 분기 코드 위치: **`src/libs/projects/store.ts`** 의 `getProjectsApi()`, `addProject`, `deleteProject`, `updateProjectFavorite`, `hydrateProjects`.
@@ -51,7 +51,7 @@
 
 **`project-fs:create`** (`src/electron/main/project-fs.ts`, `ipcMain.handle("project-fs:create", …)`)
 
-- 루트: `getProjectsRoot()` → `join(app.getPath("userData"), "DataForge-projects")`
+- 루트: `getProjectsRoot()` → `join(app.getPath("userData"), "DummyBridge-projects")`
 - 새 폴더: 이름 슬러그 기반 + 충돌 시 `project-2`, `project-3` … (`uniqueFolderName`)
 - 생성 작업:
   - `{folderName}/apis/` 디렉터리
@@ -75,7 +75,8 @@
 ### 4.2 프로젝트 목록 전체를 메모리에 맞추는 것
 
 - **`hydrateProjects()`** (`store.ts`): 앱 기동 시 한 번(또는 필요 시) 디스크 `list` 또는 localStorage 를 읽어 **`projectsCache`** 채움.  
-- 디스크 목록이 비어 있고 예전 localStorage 에 데이터가 있으면 **`migrateFromLegacy`** 한 뒤 legacy 키 삭제.
+- 예전 프로필에 디스크 폴더 기록이 있으면 비어 있는 목록도 사용자가 저장한 상태로 유지합니다. 브라우저에만 저장한 폴더는 첫 이전에서 API와 응답을 함께 옮깁니다.
+- 이미 이전한 폴더는 ID로 확인합니다. 같은 저장 폴더명을 쓰는 별도 ID는 `-2`, `-3` 순서로 분리하고, 이전해 온 연결 설정도 새 경로를 따릅니다.
 
 ### 4.3 API 화면에서 “선택한 응답” (별도 저장)
 
@@ -160,7 +161,7 @@ npx --yes md-to-pdf docs/data-lifecycle-guide.md
 ## 8. 디버깅 팁
 
 - **“디스크에 저장된 프로젝트가 맞나?”**  
-  macOS 예: `~/Library/Application Support/DataForge/DataForge-projects/`.
+  macOS 예: `~/Library/Application Support/DummyBridge/DummyBridge-projects/`.
 - **“UI는 왜 안 바뀌지?”**  
   `notifyProjectsChanged()` 가 빠졌는지, `PROJECTS_CHANGED_EVENT` 를 듣는 컴포넌트가 있는지 확인.
 - **“브라우저와 Electron 데이터가 다르다”**  
