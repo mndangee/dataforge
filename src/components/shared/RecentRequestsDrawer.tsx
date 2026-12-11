@@ -136,7 +136,6 @@ export default function RecentRequestsDrawer(): JSX.Element {
 
   const requestGroups = groupRequestsByDate(requests);
   const unreadCount = requests.filter((request) => new Date(request.timestamp).getTime() > seenThroughMs).length;
-  const unresolvedSelectionCount = requests.filter((request) => requiresFolderSelection(request, folderSelections)).length;
   const hideOnDummySettings = currentPath !== "/" && (currentPath === "/api/json" || /^\/api\/[^/]+$/.test(currentPath));
 
   useEffect(() => {
@@ -253,28 +252,23 @@ export default function RecentRequestsDrawer(): JSX.Element {
       {!hideOnDummySettings ? (
         <button
           type="button"
-          className={`bg-background-primary hover:bg-background-primary-hover fixed flex h-14 w-14 cursor-pointer items-center justify-center rounded-full text-white shadow-lg transition-[opacity,transform,box-shadow] duration-200 hover:scale-105 hover:shadow-xl ${open ? "pointer-events-none translate-x-4 opacity-0" : "translate-x-0 opacity-100"}`}
-          style={{ right: 20, bottom: 64, zIndex: 900, backgroundColor: "#0057FF" }}
+          className={`bg-background-primary hover:bg-background-primary-hover text-label-common focus-visible:outline-border-primary fixed flex h-14 w-14 cursor-pointer items-center justify-center rounded-full border-0 shadow-lg transition-[opacity,transform,box-shadow] duration-200 hover:scale-105 hover:shadow-xl focus-visible:outline-1 focus-visible:outline-offset-2 ${open ? "pointer-events-none translate-x-4 opacity-0" : "translate-x-0 opacity-100"}`}
+          style={{ right: 20, bottom: 64, zIndex: 900 }}
           aria-label="최근 요청 패널 열기"
+          aria-description={unreadCount > 0 ? `새 요청 ${unreadCount}개` : undefined}
           title="최근 요청"
           aria-expanded={open}
           aria-controls="recent-requests-drawer"
           onClick={() => setOpen(true)}
         >
-          <HistoryIcon className="h-6 w-6" color="#FFFFFF" />
+          <HistoryIcon className="h-6 w-6" color="currentColor" />
           {unreadCount > 0 ? (
             <span
-              aria-label={`새 요청 ${unreadCount}개`}
-              className="absolute -top-1 -right-1 flex h-6 min-w-6 items-center justify-center rounded-full border-2 border-white bg-red-500 px-1 text-xs leading-none font-bold text-white shadow-sm"
+              aria-hidden="true"
+              className="typo-caption-1 bg-background-negative text-label-common absolute -top-1 -right-1 flex h-6 min-w-6 items-center justify-center rounded-full px-2 font-semibold"
             >
               {unreadCount > 99 ? "99+" : unreadCount}
             </span>
-          ) : null}
-          {unresolvedSelectionCount > 0 ? (
-            <span
-              aria-label={`더미 폴더 선택 필요 ${unresolvedSelectionCount}개`}
-              className="absolute -top-0.5 -left-0.5 h-4 w-4 rounded-full border-2 border-white bg-amber-500 shadow-sm"
-            />
           ) : null}
         </button>
       ) : null}
