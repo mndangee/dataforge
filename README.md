@@ -217,9 +217,20 @@ open.mac.command
 README-MAC.txt
 ```
 
-ZIP을 풀고 터미널에 `/bin/zsh`를 입력한 뒤 스페이스를 한 번 누릅니다. Finder에서 압축을 푼 폴더의 `open.mac.command` 파일을 터미널 창으로 끌어놓고 Return을 누르면 앱이 열립니다.
+### How to run:
 
-해당 폴더에서 터미널을 열었다면 `/bin/zsh ./open.mac.command`를 실행해도 됩니다. [macOS 실행 안내](distribution/mac/README-MAC.txt)
+1. Extract this ZIP.
+2. Open Terminal in the extracted folder.
+3. Run: `./open.mac.command`
+
+If macOS blocks the command file with `permission denied`, run:
+
+```sh
+chmod +x ./open.mac.command
+./open.mac.command
+```
+
+압축을 푼 폴더의 `README-MAC.txt`에서도 같은 안내를 확인할 수 있습니다. [macOS 실행 안내](distribution/mac/README-MAC.txt)
 
 ## 프로젝트 구조
 

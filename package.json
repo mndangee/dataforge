@@ -1,6 +1,6 @@
 {
   "name": "dummybridge",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "로컬 API 더미 응답을 관리하고 제공하는 DummyBridge 데스크톱 앱",
   "license": "UNLICENSED",
   "engines": {
