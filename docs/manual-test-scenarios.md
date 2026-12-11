@@ -311,7 +311,7 @@ DEMO_API0002_1082_Error.json
 
 - Intel과 Apple Silicon에서 각각 확인한다.
 - `lsof`로 포트 사용 프로세스를 탐색한다.
-- unsigned 배포 폴더의 `open.mac.command`로 실행한다.
+- 배포 ZIP을 풀고 터미널에서 `/bin/zsh` 뒤에 공백을 입력한다. Finder에서 `open.mac.command`를 끌어놓고 Return을 눌러 더미 폴더 홈이 열리는지 확인한다.
 - `Cmd + Q` 종료 복구를 확인한다.
 - 경로에 공백이나 한글이 있는 서버 폴더를 확인한다.
 
