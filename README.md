@@ -217,7 +217,9 @@ open.mac.command
 README-MAC.txt
 ```
 
-사용자는 ZIP 압축을 푼 뒤 `open.mac.command`를 더블클릭합니다. 외부 배포에는 Apple 인증서 서명과 공증을 권장합니다.
+ZIP을 풀고 터미널에 `/bin/zsh`를 입력한 뒤 스페이스를 한 번 누릅니다. Finder에서 압축을 푼 폴더의 `open.mac.command` 파일을 터미널 창으로 끌어놓고 Return을 누르면 앱이 열립니다.
+
+해당 폴더에서 터미널을 열었다면 `/bin/zsh ./open.mac.command`를 실행해도 됩니다. [macOS 실행 안내](distribution/mac/README-MAC.txt)
 
 ## 프로젝트 구조
 

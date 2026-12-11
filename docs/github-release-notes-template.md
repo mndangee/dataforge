@@ -23,7 +23,7 @@ DummyBridge 데스크톱 빌드 — 로컬 모의 API·더미 응답 연결·프
 
 ### 설치 · 실행
 
-- **macOS**: ZIP 압축을 푼 뒤 `open.mac.command`를 더블클릭합니다.
+- **macOS**에서는 ZIP을 풀고 터미널에 `/bin/zsh`를 입력한 뒤 스페이스를 한 번 누릅니다. Finder에서 압축을 푼 폴더의 `open.mac.command`를 터미널 창으로 끌어놓고 Return을 누릅니다.
 - **Windows**: 내려받은 EXE를 바로 실행합니다. 별도 설치는 필요하지 않습니다.
 
 ### 주요 기능 (이번 빌드 기준)
