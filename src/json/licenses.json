@@ -30,12 +30,6 @@
     "repository": "https://github.com/tailwindlabs/tailwindcss.git"
   },
   {
-    "name": "@types/adm-zip",
-    "version": "0.5.8",
-    "license": "MIT",
-    "repository": "https://github.com/DefinitelyTyped/DefinitelyTyped.git"
-  },
-  {
     "name": "@types/node",
     "version": "22.19.11",
     "license": "MIT",
@@ -60,12 +54,6 @@
     "repository": "git+https://github.com/vitejs/vite-plugin-react.git"
   },
   {
-    "name": "adm-zip",
-    "version": "0.6.1",
-    "license": "MIT",
-    "repository": "https://github.com/cthackers/adm-zip.git"
-  },
-  {
     "name": "autoprefixer",
     "version": "10.4.24",
     "license": "MIT",
@@ -79,7 +67,7 @@
   },
   {
     "name": "electron-builder",
-    "version": "26.18.0",
+    "version": "26.18.1",
     "license": "MIT",
     "repository": "git+https://github.com/electron-userland/electron-builder.git"
   },

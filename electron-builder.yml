@@ -1,5 +1,5 @@
-appId: io.github.mndangee.dataforge
-productName: DataForge
+appId: io.github.mndangee.dummybridge
+productName: DummyBridge
 directories:
   buildResources: build
 files:
@@ -23,9 +23,9 @@ extraResources:
   - from: src/assets/fonts/PRETENDARD_LICENSE.txt
     to: licenses/PRETENDARD_LICENSE.txt
 win:
-  executableName: DataForge
+  executableName: DummyBridge
   icon: src/assets/app-icon.png
-  artifactName: DataForge-${version}-windows-${arch}.${ext}
+  artifactName: DummyBridge-${version}-windows-${arch}.${ext}
 mac:
   icon: src/assets/app-icon.png
   hardenedRuntime: true
@@ -39,7 +39,7 @@ mac:
   # 배포: APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD, APPLE_TEAM_ID 설정 후 npm run build:mac:release
   notarize: false
 dmg:
-  artifactName: DataForge-${version}-macos-${arch}.${ext}
+  artifactName: DummyBridge-${version}-macos-${arch}.${ext}
 linux:
   target:
     - AppImage
