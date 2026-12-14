@@ -211,7 +211,7 @@ npm run bundle:mac:unsigned:arm64 # Apple Silicon
 npm run bundle:mac:unsigned:x64   # Intel Mac
 ```
 
-생성된 `dist/DummyBridge-{아키텍처}-macos.zip`에는 다음 파일이 포함됩니다.
+생성된 `dist/DummyBridge-{버전}-macos-{아키텍처}.zip`에는 다음 파일이 포함됩니다.
 
 ```text
 DummyBridge.app
@@ -232,7 +232,7 @@ chmod +x ./open.mac.command
 ./open.mac.command
 ```
 
-실행 스크립트는 앱의 무결성을 확인한 다음 macOS에서 엽니다. 공증이 필요한 회사 Mac에서는 실행이 제한될 수 있습니다.
+공증 전 Mac 빌드를 처음 열 때는 다운로드한 원본 ZIP을 보관하세요. 터미널에서 SHA-256을 요청하면 공식 릴리즈의 Mac ZIP 아래에 표시된 값을 붙여 넣으세요. 스크립트가 ZIP과 앱을 대조한 뒤 해당 앱을 로컬에서 다시 서명하고 앱의 격리 표시를 해제합니다. 같은 빌드는 이 Mac에서 다시 확인할 필요가 없습니다. 관리되는 Mac에서는 조직의 실행 정책을 따릅니다.
 
 압축을 푼 폴더의 `README-MAC.txt`에서도 같은 안내를 확인할 수 있습니다. [macOS 실행 안내](distribution/mac/README-MAC.txt)
 

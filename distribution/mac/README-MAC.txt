@@ -13,4 +13,7 @@ If macOS blocks the command file with "permission denied", run:
 
 Keep open.mac.command and DummyBridge.app in the same folder.
 
-The launcher verifies the app before opening it. This build is not notarized. Your Mac or organization may require a notarized build.
+Keep the original release ZIP in Downloads or next to the extracted folder for the first launch.
+If Terminal asks, paste the SHA-256 listed for the Mac ZIP on the official release page.
+The launcher verifies the ZIP and app, re-signs this app locally, and removes its quarantine attribute.
+Your Mac remembers the verified build for future copies. On managed Macs, macOS handles approval.
