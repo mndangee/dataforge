@@ -44,8 +44,7 @@ cp distribution/mac/open.mac.command "$BUNDLE_DIR/open.mac.command"
 cp distribution/mac/README-MAC.txt "$BUNDLE_DIR/README-MAC.txt"
 chmod +x "$BUNDLE_DIR/open.mac.command"
 
-codesign --force --deep --sign - "$BUNDLE_DIR/DummyBridge.app"
-xattr -cr "$BUNDLE_DIR/DummyBridge.app" 2>/dev/null || true
+codesign --verify --deep --strict "$BUNDLE_DIR/DummyBridge.app"
 ditto -c -k --sequesterRsrc --keepParent "$BUNDLE_DIR" "$ZIP_PATH"
 
 echo "배포용 ZIP을 만들었습니다: $ZIP_PATH"

@@ -158,7 +158,9 @@ Electron의 `app.getPath("userData")` 아래에 저장합니다.
 - 가져온 JSON과 프로젝트 경로는 운영체제의 사용자 데이터 폴더에만 저장됩니다.
 - 저장소의 문서와 예시는 모두 가상 프로젝트 및 `DEMO.API0001` 형식을 사용합니다.
 - 실제 고객 데이터, 사내 주소, 인증정보 또는 운영 응답을 저장소와 이슈에 첨부하지 마세요.
-- 외부에 배포할 때는 운영체제 코드 서명과 배포 파일의 SHA-256 검증을 권장합니다.
+- 연결을 시작하면 현재 기기의 IPv4·IPv6 루프백 주소에서만 요청을 받습니다. 다른 웹 출처는 해당 폴더에서 명시적으로 허용한 더미 응답만 읽을 수 있습니다.
+- 요청 본문은 10 MiB까지 처리합니다. 최근 요청에는 트랜 ID와 `/api` 경로를 저장합니다. URL 쿼리 문자열은 기록에서 제거합니다.
+- 다운로드 파일의 SHA-256을 릴리즈의 `SHA256SUMS.txt`와 비교할 수 있습니다.
 
 ## 개발 환경 실행
 
@@ -229,6 +231,8 @@ If macOS blocks the command file with `permission denied`, run:
 chmod +x ./open.mac.command
 ./open.mac.command
 ```
+
+실행 스크립트는 앱의 무결성을 확인한 다음 macOS에서 엽니다. 공증이 필요한 회사 Mac에서는 실행이 제한될 수 있습니다.
 
 압축을 푼 폴더의 `README-MAC.txt`에서도 같은 안내를 확인할 수 있습니다. [macOS 실행 안내](distribution/mac/README-MAC.txt)
 

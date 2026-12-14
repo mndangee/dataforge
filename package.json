@@ -1,6 +1,6 @@
 {
   "name": "dummybridge",
-  "version": "0.6.1",
+  "version": "0.6.2",
   "description": "로컬 API 더미 응답을 관리하고 제공하는 DummyBridge 데스크톱 앱",
   "license": "UNLICENSED",
   "engines": {
@@ -42,8 +42,8 @@
     "build:release": "npm run build:win && npm run bundle:mac:unsigned:arm64",
     "build:mac": "npm run build && electron-builder --mac --arm64",
     "build:mac:unsigned": "npm run build:mac:unsigned:arm64",
-    "build:mac:unsigned:arm64": "npm run build && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac --arm64 -c.mac.identity=null -c.mac.notarize=false -c.mac.hardenedRuntime=false",
-    "build:mac:unsigned:x64": "npm run build && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac --x64 -c.mac.identity=null -c.mac.notarize=false -c.mac.hardenedRuntime=false",
+    "build:mac:unsigned:arm64": "npm run build && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac --arm64 --publish never -c.mac.identity=- -c.mac.notarize=false",
+    "build:mac:unsigned:x64": "npm run build && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac --x64 --publish never -c.mac.identity=- -c.mac.notarize=false",
     "bundle:mac:unsigned": "npm run bundle:mac:unsigned:arm64",
     "bundle:mac:unsigned:arm64": "bash scripts/package-mac-unsigned-bundle.sh arm64",
     "bundle:mac:unsigned:x64": "bash scripts/package-mac-unsigned-bundle.sh x64",
@@ -64,7 +64,7 @@
     "@types/react-dom": "^19.2.3",
     "@vitejs/plugin-react": "^5.1.1",
     "autoprefixer": "^10.4.24",
-    "electron": "45.4.1",
+    "electron": "45.7.0",
     "electron-builder": "^26.18.1",
     "electron-vite": "^5.0.0",
     "eslint": "^9.39.1",

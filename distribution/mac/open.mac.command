@@ -11,12 +11,9 @@ if [ ! -d "$APP_PATH" ]; then
   exit 1
 fi
 
-echo "DummyBridge.app을 이 Mac에서 실행할 수 있도록 준비합니다."
-if command -v codesign >/dev/null 2>&1; then
-  codesign --force --deep --sign - "$APP_PATH" >/dev/null
+if ! /usr/bin/codesign --verify --deep --strict "$APP_PATH"; then
+  echo "앱 무결성을 확인할 수 없습니다. 공식 릴리즈에서 ZIP을 다시 받아 주세요."
+  exit 1
 fi
-xattr -dr com.apple.quarantine "$APP_PATH" 2>/dev/null || true
 
-echo "DummyBridge.app을 실행합니다."
-open -n "$APP_PATH"
-
+exec /usr/bin/open "$APP_PATH"
