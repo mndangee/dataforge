@@ -4,6 +4,10 @@ on:
     branches: [master]
   workflow_dispatch:
 
+concurrency:
+  group: desktop-packages-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
@@ -47,6 +51,9 @@ jobs:
           node scripts/test-packaged.mjs release-assets/*-windows-x64.exe
       - name: Package and open macOS application from release ZIP
         if: runner.os == 'macOS'
+        env:
+          # The unsigned build explicitly selects ad hoc signing without a certificate or secrets.
+          CSC_FOR_PULL_REQUEST: 'true'
         run: |
           npm run bundle:mac:unsigned:arm64
           version=$(node -p 'require("./package.json").version')
