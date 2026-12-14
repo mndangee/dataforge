@@ -17,9 +17,9 @@ DummyBridge 데스크톱 빌드 — 로컬 모의 API·더미 응답 연결·프
 | 파일 | 설명 |
 |------|------|
 | `DummyBridge-X.Y.Z-windows-x64.exe` | Windows x64 포터블 실행 파일 |
-| `DummyBridge-arm64-macos.zip` | macOS Apple Silicon용 앱과 `open.mac.command` |
+| `DummyBridge-X.Y.Z-macos-arm64.zip` | macOS Apple Silicon용 앱과 `open.mac.command` |
 
-두 파일을 모두 첨부해야 릴리즈가 완료됩니다. 실제 파일명이 다르면 표도 함께 수정하세요.
+Assets에는 위 두 파일을 첨부하고, 각 운영체제의 다운로드 링크를 안내합니다. SHA-256은 파일명 아래에서 확인할 수 있습니다.
 
 ### 설치 · 실행
 
@@ -68,7 +68,7 @@ npm run build:release
 - 수정: …
 - 문서: …
 
-**Assets:** macOS `DummyBridge-arm64-macos.zip`, Windows `DummyBridge-X.Y.Z-windows-x64.exe`
+**Assets:** macOS `DummyBridge-X.Y.Z-macos-arm64.zip`, Windows `DummyBridge-X.Y.Z-windows-x64.exe`
 
 **문서:** README · docs/project-full-flow-usage.md
 ```

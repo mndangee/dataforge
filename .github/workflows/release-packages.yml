@@ -58,9 +58,8 @@ jobs:
           npm run bundle:mac:unsigned:arm64
           version=$(node -p 'require("./package.json").version')
           mkdir -p release-assets "$RUNNER_TEMP/zip-test"
-          cp dist/*-macos-arm64.dmg dist/DummyBridge-arm64-macos.zip release-assets/
           cp dist/DummyBridge-arm64-macos.zip "release-assets/DummyBridge-${version}-macos-arm64.zip"
-          ditto -x -k dist/DummyBridge-arm64-macos.zip "$RUNNER_TEMP/zip-test"
+          ditto -x -k "release-assets/DummyBridge-${version}-macos-arm64.zip" "$RUNNER_TEMP/zip-test"
           bundle="$RUNNER_TEMP/zip-test/DummyBridge-arm64-macos"
           test -x "$bundle/open.mac.command"
           codesign --verify --deep --strict "$bundle/DummyBridge.app"
@@ -91,12 +90,14 @@ jobs:
           pattern: package-*
           path: release-assets
           merge-multiple: true
-      - name: Verify required assets and calculate checksums
+      - name: Verify the two release packages
         working-directory: release-assets
         run: |
           version="${GITHUB_REF_NAME#v}"
-          files=("DummyBridge-${version}-windows-x64.exe" "DummyBridge-${version}-macos-arm64.zip" "DummyBridge-${version}-macos-arm64.dmg" "DummyBridge-arm64-macos.zip")
-          sha256sum "${files[@]}" > SHA256SUMS.txt
+          files=("DummyBridge-${version}-windows-x64.exe" "DummyBridge-${version}-macos-arm64.zip")
+          test "$(find . -type f | wc -l)" -eq 2
+          for file in "${files[@]}"; do test -s "$file"; done
+          sha256sum "${files[@]}" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: release-assets/*
