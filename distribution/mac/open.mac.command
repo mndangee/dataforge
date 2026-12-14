@@ -45,6 +45,25 @@ cdhash=$(/usr/bin/sed -n 's/^CDHash=//p' <<< "$signature")
 [[ "$cdhash" =~ '^[0-9a-f]{40}$' ]] || exit 1
 trusted=$(/usr/bin/defaults read "$bundle_id" ApprovedMacReleaseCDHash 2>/dev/null || true)
 
+# Only the published asset in the project's GitHub release supplies the expected hash.
+official_zip_sha256() {
+  local tag="$1" filename="$2" release count index asset digest
+  release=$(/usr/bin/curl -q --fail --silent --proto '=https' --connect-timeout 2 --max-time 5 \
+    -H 'Accept: application/vnd.github+json' \
+    "https://api.github.com/repos/mndangee/dataforge/releases/tags/$tag") || return 1
+  [[ $(/usr/bin/plutil -extract tag_name raw -expect string -o - - <<< "$release") == "$tag" ]] || return 1
+  count=$(/usr/bin/plutil -extract assets raw -expect array -o - - <<< "$release") || return 1
+  for (( index=0; index<count; index++ )); do
+    asset=$(/usr/bin/plutil -extract "assets.$index.name" raw -expect string -o - - <<< "$release") || return 1
+    [[ "$asset" == "$filename" ]] || continue
+    digest=$(/usr/bin/plutil -extract "assets.$index.digest" raw -expect string -o - - <<< "$release") || return 1
+    [[ "$digest" =~ '^sha256:[0-9a-f]{64}$' ]] || return 1
+    print -r -- "${digest#sha256:}"
+    return 0
+  done
+  return 1
+}
+
 if [[ "$trusted" != "$cdhash" ]]; then
   # Trust originates outside the download. The release ZIP seals the executable
   # whose CodeDirectory, in turn, seals the resources and nested code above.
@@ -62,13 +81,19 @@ if [[ "$trusted" != "$cdhash" ]]; then
     print -u2 "공식 $name 파일을 다운로드 폴더에 두고 터미널에서 실행하면 이 빌드를 확인할 수 있습니다."
     exec /usr/bin/open "$app"
   fi
-  print "이 Mac에서 DummyBridge $version의 첫 실행을 허용하려면 아래 공식 릴리즈에 표시된 Mac ZIP의 SHA-256을 붙여 넣으세요."
-  print "https://github.com/mndangee/dataforge/releases/tag/v$version"
-  print '확인 후 이 앱만 로컬 서명하고 다운로드 격리 표시를 해제합니다. Enter만 누르면 macOS 기본 방식으로 엽니다.'
-  IFS= read -r expected || exit 1
-  [[ -n "$expected" ]] || exec /usr/bin/open "$app"
-  expected=${expected#sha256:}
-  [[ "$expected" =~ '^[[:xdigit:]]{64}$' ]] || { print -u2 'SHA-256은 64자리 16진수입니다.'; exit 1; }
+  print '공식 릴리즈에서 Mac ZIP의 SHA-256을 확인하는 중입니다…'
+  if expected=$(official_zip_sha256 "v$version" "$name"); then
+    checksum_source=github
+  else
+    checksum_source=manual
+    print '자동 조회가 되지 않았습니다. 공식 릴리즈의 Mac ZIP에 표시된 SHA-256을 붙여 넣으세요.'
+    print "https://github.com/mndangee/dataforge/releases/tag/v$version"
+    print '확인 후 이 앱만 로컬 서명하고 다운로드 격리 표시를 해제합니다. Enter만 누르면 macOS 기본 방식으로 엽니다.'
+    IFS= read -r expected || exit 1
+    [[ -n "$expected" ]] || exec /usr/bin/open "$app"
+    expected=${expected#sha256:}
+    [[ "$expected" =~ '^[[:xdigit:]]{64}$' ]] || { print -u2 'SHA-256은 64자리 16진수입니다.'; exit 1; }
+  fi
   actual=$(/usr/bin/shasum -a 256 < "$archive")
   if [[ "${actual%% *}" != "${expected:l}" ]]; then
     print -u2 'ZIP이 공식 SHA-256과 일치하지 않습니다.'
@@ -85,6 +110,12 @@ if [[ "$trusted" != "$cdhash" ]]; then
   /bin/rm -f "$tempdir/DummyBridge"
   /bin/rmdir "$tempdir"
   trap - EXIT
+  if [[ "$checksum_source" == github ]]; then
+    print "공식 릴리즈의 ZIP과 앱이 일치합니다. DummyBridge $version을 이 Mac에서 처음 실행할까요? [y/N]"
+    print 'y를 입력하면 이 앱만 로컬 서명하고 다운로드 격리 표시를 해제합니다.'
+    IFS= read -r answer || exit 0
+    [[ "${answer:l}" == y || "${answer:l}" == yes ]] || exit 0
+  fi
 fi
 
 # Re-sign only the outer bundle and preserve the Electron runtime entitlements.
