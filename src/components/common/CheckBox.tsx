@@ -1,8 +1,5 @@
 "use client";
 
-// React
-import { useMemo } from "react";
-
 // Assets
 import AnyCheckedCheckBoxIcon from "@/assets/svg/AnyCheckedCheckBoxIcon";
 import DefaultCheckBoxIcon from "@/assets/svg/DefaultCheckBoxIcon";
@@ -35,7 +32,7 @@ interface Iprops {
   setCheckBoxStateList: React.Dispatch<React.SetStateAction<checkBoxObjectType>>;
 }
 
-export default function CheckBox({ category = "checkbox", size = "medium", ...props }: Iprops) {
+export default function CheckBox({ category = "checkbox", size = "medium", ...props }: Iprops): React.JSX.Element {
   const { className, disabled, isAllCheckBox, label, value, checkBoxStateList, setCheckBoxStateList } = props;
 
   const checkBoxSize: Record<CheckBoxSizeType, string> = {
@@ -67,35 +64,34 @@ export default function CheckBox({ category = "checkbox", size = "medium", ...pr
     `,
   };
 
-  const checkBoxListState = Object.values(checkBoxStateList);
-  const hasInitState = checkBoxListState.length > 0;
-  const isChecked = value !== undefined && checkBoxStateList[value];
+  const groupValues = isAllCheckBox ? Object.values(checkBoxStateList) : [];
+  const isChecked = isAllCheckBox
+    ? groupValues.length > 0 && groupValues.every(Boolean)
+    : value !== undefined && checkBoxStateList[value] === true;
+  const isAnyChecked = groupValues.some(Boolean);
 
-  const isAllChecked = useMemo(() => hasInitState && checkBoxListState.every((state) => state), [checkBoxStateList]);
-  const isAnyChecked = useMemo(() => checkBoxListState.some((state) => state), [checkBoxStateList]) && isAllCheckBox;
-
-  const updateTotalCheckBoxState = (event: React.MouseEvent<HTMLDivElement>) => {
+  const updateTotalCheckBoxState = (event: React.MouseEvent<HTMLDivElement>): void => {
     event.stopPropagation();
     setCheckBoxStateList(Object.keys(checkBoxStateList).reduce((pre, cur) => ({ ...pre, [cur]: !isAnyChecked }), {}));
   };
 
-  const updateCheckBoxState = (event: React.MouseEvent<HTMLDivElement>) => {
+  const updateCheckBoxState = (event: React.MouseEvent<HTMLDivElement>): void => {
     event.stopPropagation();
     if (value === undefined) return;
 
-    setCheckBoxStateList((before) => ({ ...before, [value]: !before[value as keyof typeof before] }));
+    setCheckBoxStateList((before) => ({ ...before, [value]: before[value] !== true }));
   };
 
   return (
     <div
-      className={` ${className} cn-center items-start gap-3 ${isAllChecked || isChecked ? checkedCheckBoxCategory[category] : isAnyChecked ? checkedCheckBoxCategory[category] : checkBoxCategory[category]} ${disabled ? "disabled cursor-no-drop opacity-50" : "cursor-pointer"} ${checkBoxSize[size]} `}
+      className={` ${className} cn-center items-start gap-3 ${isChecked || isAnyChecked ? checkedCheckBoxCategory[category] : checkBoxCategory[category]} ${disabled ? "disabled cursor-no-drop opacity-50" : "cursor-pointer"} ${checkBoxSize[size]} `}
       onClick={(event: React.MouseEvent<HTMLDivElement>) => {
         if (disabled) return;
         isAllCheckBox ? updateTotalCheckBoxState(event) : updateCheckBoxState(event);
       }}
     >
       <div className="flex-[0_0_auto]">
-        {isAllChecked || isChecked ? (
+        {isChecked ? (
           category === "checkbox" ? (
             <SelectedCheckBoxIcon />
           ) : (

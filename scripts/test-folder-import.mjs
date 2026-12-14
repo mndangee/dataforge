@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -7,6 +8,66 @@ import { fileURLToPath } from "node:url";
 
 const testFile = fileURLToPath(import.meta.url);
 const profilePrefix = "dummybridge-folder-test-";
+
+// 임시 프로필의 홈에서 실제 버튼으로 삭제하고, 다음 가져오기까지 확인한다.
+async function verifyFolderDialogs() {
+  const waitFor = async (read, label) => {
+    const deadline = Date.now() + 5000;
+    do {
+      const result = read();
+      if (result) return result;
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    } while (Date.now() < deadline);
+    throw new Error(`화면에서 확인할 수 없음: ${label}`);
+  };
+  const openDialogs = () => Array.from(document.querySelectorAll('[role="dialog"]:not([aria-hidden="true"])')).filter((el) => el.getClientRects().length);
+  const dialogWith = (text) => waitFor(() => openDialogs().find((el) => el.innerText.includes(text)), text);
+  const clickButton = async (label, scope = document) => {
+    const button = await waitFor(
+      () => Array.from(scope.querySelectorAll("button")).find((el) => el.getClientRects().length && !el.disabled && el.innerText.trim() === label),
+      label,
+    );
+    button.click();
+  };
+  const empty = () => document.body.innerText.includes("더미 폴더가 없습니다");
+
+  await clickButton("모든 더미 폴더");
+  await waitFor(() => document.querySelectorAll('article[role="button"]').length === 4, "가져온 폴더와 기존 폴더");
+  await clickButton("더미 폴더 일괄 삭제");
+  const row = await waitFor(() => document.querySelector('article[role="checkbox"]'), "폴더 체크박스");
+  const icon = await waitFor(() => row.querySelector("svg"), "공통 체크박스 아이콘");
+  icon.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  const selectedIcons = () => document.querySelectorAll('article[role="checkbox"] svg path[stroke="white"]').length;
+  await waitFor(() => row.getAttribute("aria-checked") === "true" && selectedIcons() === 1, "체크박스를 눌러 한 폴더 선택");
+  row.click();
+  await waitFor(() => row.getAttribute("aria-checked") === "false" && selectedIcons() === 0, "행을 눌러 선택 해제");
+  row.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true }));
+  await waitFor(() => row.getAttribute("aria-checked") === "true" && selectedIcons() === 1, "키보드로 폴더 선택");
+  await clickButton("전체 선택");
+  await waitFor(() => selectedIcons() === 4, "전체 폴더 선택 표시");
+  await clickButton("전체 해제");
+  await waitFor(() => selectedIcons() === 0, "전체 폴더 선택 해제");
+  await clickButton("전체 선택");
+  await clickButton("선택 삭제");
+  await clickButton("삭제", await dialogWith("복구할 수 없습니다"));
+  await waitFor(empty, "전체 삭제 후 빈 목록");
+  await clickButton("확인", await dialogWith("4개 더미 폴더를 삭제했습니다."));
+
+  await clickButton("더미 데이터 가져오기");
+  const imported = await dialogWith("더미 데이터 가져오기 완료");
+  if (openDialogs().length !== 1) throw new Error("다음 가져오기에 이전 팝업이 남아 있습니다.");
+  await clickButton("닫기", imported);
+
+  const trash = () => document.querySelector('article[aria-label="leaf 더미 폴더 열기"] button[aria-label="더미 폴더 삭제"]');
+  (await waitFor(trash, "다시 가져온 폴더의 삭제 버튼")).click();
+  await clickButton("취소", await dialogWith("복구할 수 없습니다"));
+  await waitFor(() => openDialogs().length === 0 && trash(), "삭제 취소 후 폴더 유지");
+  trash().click();
+  await clickButton("삭제", await dialogWith("복구할 수 없습니다"));
+  await waitFor(empty, "개별 삭제 후 빈 목록");
+  await clickButton("확인", await dialogWith("1개 더미 폴더를 삭제했습니다."));
+  await waitFor(() => openDialogs().length === 0, "삭제 결과 닫기");
+}
 
 async function runInElectron(appData, mode) {
   assert.ok(appData && basename(appData).startsWith(profilePrefix), "테스트용 임시 폴더가 필요합니다.");
@@ -102,6 +163,14 @@ async function runInElectron(appData, mode) {
         assert.equal((await call("analyzeImport")).error, "cancelled");
         assert.equal((await call("list")).length, 4);
         console.log("기존 폴더와 설정 이전, 폴더 구조, 객체 배열, 파일별 결과, 중복 및 취소 검증 통과");
+
+        selection = join(source, "child", "leaf");
+        const reloaded = once(contents, "did-finish-load");
+        contents.reload();
+        await reloaded;
+        await contents.executeJavaScript(`(${verifyFolderDialogs.toString()})()`);
+        assert.deepEqual(await call("list"), []);
+        console.log("전체·개별 삭제 직후 결과 표시, 삭제 취소 및 다음 가져오기 검증 통과");
         app.exit(0);
       } catch (error) {
         console.error(error);
