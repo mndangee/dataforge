@@ -1,5 +1,6 @@
 // React
-import { useEffect, useState } from "react";
+import Btn from "@/components/common/Btn";
+import { useState } from "react";
 
 // Assets
 import DeleteIcon from "@/assets/svg/DeleteIcon";
@@ -33,7 +34,8 @@ export interface IProjectCardProps {
 
 export default function ProjectCard(props: IProjectCardProps): React.JSX.Element {
   const { project } = props;
-  const [isFavorite, setIsFavorite] = useState(project.isFavorite);
+  const [pendingFavorite, setPendingFavorite] = useState<boolean | null>(null);
+  const isFavorite = pendingFavorite ?? project.isFavorite;
   const projectPath = getProjectHref(project);
   const selectionMode = props.selectionMode === true;
   const selected = props.checkedFolders[project.id] === true;
@@ -45,10 +47,6 @@ export default function ProjectCard(props: IProjectCardProps): React.JSX.Element
     }
     navigateApp(projectPath);
   };
-
-  useEffect(() => {
-    setIsFavorite(project.isFavorite);
-  }, [project.id, project.isFavorite]);
 
   return (
     <article
@@ -67,31 +65,32 @@ export default function ProjectCard(props: IProjectCardProps): React.JSX.Element
     >
       <div className="relative z-10 flex items-center justify-center" aria-hidden={selectionMode || undefined}>
         {selectionMode ? (
-          <CheckBox size="small" value={project.id} checkBoxStateList={props.checkedFolders} setCheckBoxStateList={props.setCheckedFolders} />
-        ) : <button
-          type="button"
+          <CheckBox indicatorOnly size="small" value={project.id} checkBoxStateList={props.checkedFolders} setCheckBoxStateList={props.setCheckedFolders} />
+        ) : <Btn
+          appearance="icon"
           aria-label={isFavorite ? "즐겨찾기 해제" : "즐겨찾기에 추가"}
+          disabled={pendingFavorite !== null}
           aria-pressed={isFavorite}
-          className="text-label-assistant hover:bg-background-secondary-weak cursor-pointer rounded p-1 transition-colors"
+          className="text-label-assistant hover:bg-background-secondary-weak rounded p-1 transition-colors"
           onClick={(e) => {
             e.preventDefault();
             e.stopPropagation();
             const next = !isFavorite;
-            const prev = isFavorite;
-            setIsFavorite(next);
+            setPendingFavorite(next);
             void (async () => {
               try {
                 await updateProjectFavorite(project.id, next);
                 props.onProjectsChange?.();
               } catch (err) {
                 console.error(err);
-                setIsFavorite(prev);
+              } finally {
+                setPendingFavorite(null);
               }
             })();
           }}
         >
           {isFavorite ? <FillStarIcon /> : <StarIcon />}
-        </button>}
+        </Btn>}
       </div>
       <div className="pointer-events-none min-w-0">
           <div className="typo-body-1-normal text-label-normal truncate font-bold">{project.name}</div>
@@ -102,10 +101,10 @@ export default function ProjectCard(props: IProjectCardProps): React.JSX.Element
       <div className="typo-caption-1 text-label-assistant pointer-events-none col-start-2 sm:col-start-auto">API {props.apiCount ?? 0}개</div>
       <div className="typo-caption-1 text-label-assistant pointer-events-none col-start-2 truncate sm:col-start-auto">{formatProjectUpdatedLabel(project.updatedAt)}</div>
       {!selectionMode ? <div className="relative z-10 col-start-3 row-start-1 flex items-center sm:col-start-auto sm:row-start-auto">
-        <button
-          type="button"
+        <Btn
+          appearance="icon"
           aria-label="더미 폴더 삭제"
-          className="text-label-assistant hover:text-label-neutral flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded bg-transparent"
+          className="text-label-assistant hover:text-label-neutral flex h-7 w-7 shrink-0 items-center justify-center rounded bg-transparent"
           onClick={(e) => {
             e.preventDefault();
             e.stopPropagation();
@@ -113,7 +112,7 @@ export default function ProjectCard(props: IProjectCardProps): React.JSX.Element
           }}
         >
           <DeleteIcon />
-        </button>
+        </Btn>
       </div> : null}
     </article>
   );

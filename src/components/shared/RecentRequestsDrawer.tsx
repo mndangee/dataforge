@@ -5,6 +5,7 @@ import { createPortal } from "react-dom";
 
 import CloseIcon from "@/assets/svg/CloseIcon";
 import HistoryIcon from "@/assets/svg/HistoryIcon";
+import Radio from "@/components/common/Radio";
 import Btn from "@/components/common/Btn";
 import Modal from "@/components/common/Modal";
 import { ConfirmModal, NoticeModal } from "@/components/common/modals";
@@ -69,6 +70,7 @@ export default function RecentRequestsDrawer(): JSX.Element {
   const [selectionTarget, setSelectionTarget] = useState<ProxyRequestRecord | null>(null);
   const [selectedFolderName, setSelectedFolderName] = useState("");
   const [selectionSaving, setSelectionSaving] = useState(false);
+  const [selectionFailed, setSelectionFailed] = useState(false);
   const [currentPath, setCurrentPath] = useState(() => getAppPathname());
 
   useEffect(() => {
@@ -193,30 +195,27 @@ export default function RecentRequestsDrawer(): JSX.Element {
                 return Number(bf) - Number(af) || a.name.localeCompare(b.name, "ko");
               })
               .map((candidate) => (
-                <label
+                <Radio
                   key={candidate.folderName}
-                  className={`rounded-3 flex cursor-pointer items-center gap-3 border px-4 py-3 ${selectedFolderName === candidate.folderName ? "border-[#3478F6] bg-blue-50" : "border-border-enabled bg-white"}`}
-                >
-                  <input
-                    type="radio"
-                    name="dummy-folder-selection"
-                    value={candidate.folderName}
-                    checked={selectedFolderName === candidate.folderName}
-                    onChange={() => setSelectedFolderName(candidate.folderName)}
-                  />
-                  <span className="min-w-0 flex-1">
-                    <span className="typo-body-2-normal text-label-normal block truncate font-semibold">{candidate.name}</span>
-                    {candidate.name !== candidate.folderName ? <span className="typo-caption-1 text-label-assistant block truncate">{candidate.folderName}</span> : null}
-                  </span>
-                  {getStoredProjects().find((project) => project.folderName === candidate.folderName)?.isFavorite ? <span className="text-amber-500">★</span> : null}
-                </label>
+                  name="dummy-folder-selection"
+                  category="box"
+                  className="!px-4 !py-3"
+                  label={candidate.name}
+                  infoText={candidate.name !== candidate.folderName ? candidate.folderName : undefined}
+                  value={candidate.folderName}
+                  checkedValue={selectedFolderName}
+                  setCheckedValue={setSelectedFolderName}
+                  disabled={selectionSaving}
+                  endIcon={getStoredProjects().some((project) => project.folderName === candidate.folderName && project.isFavorite)
+                    ? <span className="text-amber-500" aria-label="즐겨찾기">★</span> : undefined}
+                />
               ))}
           </div>
-          <div className="mt-6 flex gap-3">
+          {selectionFailed && <p role="alert" className="typo-caption-1 text-label-negative mt-3">폴더 선택을 저장하지 못했습니다. 다시 시도해 주세요.</p>}
+          <div className="mt-6 grid grid-cols-2 gap-3">
             <Btn
               category="secondary"
               variant
-              width="50%"
               disabled={selectionSaving}
               onClick={() => {
                 setSelectionTarget(null);
@@ -227,20 +226,27 @@ export default function RecentRequestsDrawer(): JSX.Element {
             </Btn>
             <Btn
               category="primary"
-              width="50%"
               disabled={!selectedFolderName || selectionSaving}
               onClick={() => {
                 const tranId = selectionTarget?.tranId?.trim();
                 if (!tranId || !selectedFolderName || selectionSaving) return;
                 setSelectionSaving(true);
+                setSelectionFailed(false);
                 void (async () => {
-                  const saved = await setAppProxyConfig({ mockSelection: { kind: "folder", tran: tranId, folderName: selectedFolderName } });
-                  if (saved.ok) {
+                  try {
+                    const saved = await setAppProxyConfig({ mockSelection: { kind: "folder", tran: tranId, folderName: selectedFolderName } });
+                    if (!saved.ok) {
+                      setSelectionFailed(true);
+                      return;
+                    }
                     setFolderSelections(saved.config.mockTranFolderSelections ?? {});
                     setSelectionTarget(null);
                     setOpen(true);
+                  } catch {
+                    setSelectionFailed(true);
+                  } finally {
+                    setSelectionSaving(false);
                   }
-                  setSelectionSaving(false);
                 })();
               }}
             >
@@ -298,9 +304,9 @@ export default function RecentRequestsDrawer(): JSX.Element {
             </h2>
             <p className="typo-caption-1 text-label-assistant mt-1">클라이언트를 사용하는 동안 요청을 확인할 수 있습니다.</p>
           </div>
-          <button type="button" className="hover:bg-background-secondary-weak cursor-pointer rounded p-2 text-neutral-900" aria-label="닫기" onClick={() => setOpen(false)}>
+          <Btn appearance="icon" className="hover:bg-background-secondary-weak rounded p-2 text-neutral-900" aria-label="닫기" onClick={() => setOpen(false)}>
             <CloseIcon />
-          </button>
+          </Btn>
         </header>
 
         <div className={`bg-background-white min-h-0 flex-1 overflow-y-auto ${requests.length > 0 ? "px-5 py-4" : "flex items-center justify-center px-6 py-10"}`}>
@@ -348,6 +354,7 @@ export default function RecentRequestsDrawer(): JSX.Element {
                           onClick={() => {
                             if (needsFolderSelection) {
                               setSelectedFolderName("");
+                              setSelectionFailed(false);
                               setSelectionTarget(request);
                               setOpen(false);
                               return;

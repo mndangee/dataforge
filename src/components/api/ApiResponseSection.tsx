@@ -1,6 +1,7 @@
 "use client";
 
 // React
+import Btn from "@/components/common/Btn";
 import type { Dispatch, ReactNode, SetStateAction } from "react";
 
 // Assets
@@ -34,9 +35,9 @@ function ApiResponseColumnHeader({ title, api, type }: { title: string; api: Pro
       <div className="flex min-w-0 items-center gap-2">
         <span className="typo-body-1-normal text-label-normal font-bold tracking-wide">{title}</span>
       </div>
-      <button type="button" onClick={() => navigateApp(getApiEditorHref(api.project.id, api.endpoint, type))} className="cursor-pointer">
+      <Btn appearance="icon" onClick={() => navigateApp(getApiEditorHref(api.project.id, api.endpoint, type))} aria-label={`${title} 추가`}>
         <AddBtnIcon />
-      </button>
+      </Btn>
     </div>
   );
 }

@@ -67,6 +67,17 @@ async function verifyFolderDialogs() {
   await waitFor(empty, "개별 삭제 후 빈 목록");
   await clickButton("확인", await dialogWith("1개 더미 폴더를 삭제했습니다."));
   await waitFor(() => openDialogs().length === 0, "삭제 결과 닫기");
+
+  await clickButton("더미 응답 연결");
+  const settings = await dialogWith("추가 설정");
+  await clickButton("추가 설정", settings);
+  const autoStart = await waitFor(() => settings.querySelector('input[type="checkbox"]'), "자동 연결 체크박스");
+  if (autoStart.checked) autoStart.click();
+  await waitFor(() => !settings.querySelector("#server-workdir"), "자동 연결 해제");
+  autoStart.click();
+  await clickButton("폴더 선택", settings);
+  await waitFor(() => settings.querySelector("#server-workdir")?.value.endsWith("leaf"), "선택한 서버 코드 폴더 경로 표시");
+  settings.querySelector('header button[aria-label="닫기"]').click();
 }
 
 async function runInElectron(appData, mode) {

@@ -1,6 +1,7 @@
 "use client";
 
 // React
+import Btn from "@/components/common/Btn";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 // Components
@@ -114,13 +115,13 @@ export default function ProjectApiPage({ api }: { api: ProjectApi }): React.JSX.
         <NoticeModal isOpen={deleteErrorNotice.open} onClose={() => setDeleteErrorNotice({ open: false, message: "" })} message={deleteErrorNotice.message} anchorMain />
         <div className="border-border-enabled bg-background-white border-b">
           <div className="mx-auto w-full max-w-[1600px] px-6 pt-6">
-            <button
-              type="button"
+            <Btn
+              appearance="text"
               onClick={() => navigateApp(getProjectHref(project))}
-              className="typo-caption-1 text-label-assistant hover:text-label-normal mb-1 w-fit cursor-pointer text-left transition-colors"
+              className="typo-caption-1 text-label-assistant hover:text-label-normal mb-1 w-fit text-left transition-colors"
             >
               ← 더미 폴더로 돌아가기
-            </button>
+            </Btn>
           </div>
           <ApiExplorerHeader
             className="!pt-3"

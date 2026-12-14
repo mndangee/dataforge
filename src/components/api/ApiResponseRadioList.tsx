@@ -1,5 +1,6 @@
 "use client";
 
+import Btn from "@/components/common/Btn";
 import type { Dispatch, SetStateAction } from "react";
 import { useState } from "react";
 
@@ -45,6 +46,7 @@ export default function ApiResponseRadioList({ items, checkedValue, setCheckedVa
           return (
             <div key={item.value} className="relative w-full">
               <Radio
+                name="api-detail-response"
                 className={`w-full min-w-0 ${deletable ? "!pr-14" : ""}`}
                 label={item.label}
                 labelColorClassName={item.type === "error" ? "text-label-negative" : undefined}
@@ -56,9 +58,9 @@ export default function ApiResponseRadioList({ items, checkedValue, setCheckedVa
                 setCheckedValue={setCheckedValue}
               />
               {deletable && (
-                <button
-                  type="button"
-                  className="hover:text-label-neutral absolute top-1/2 right-5 z-10 h-7 w-7 -translate-y-1/2 cursor-pointer rounded rounded-md p-1.5 text-[#94A3B8] transition-colors transition-opacity"
+                <Btn
+                  appearance="icon"
+                  className="hover:text-label-neutral absolute top-1/2 right-5 z-10 h-7 w-7 -translate-y-1/2 rounded rounded-md p-1.5 text-[#94A3B8] transition-colors transition-opacity"
                   aria-label={`${item.label} 응답 삭제`}
                   onClick={(e) => {
                     e.preventDefault();
@@ -67,7 +69,7 @@ export default function ApiResponseRadioList({ items, checkedValue, setCheckedVa
                   }}
                 >
                   <DeleteIcon className="h-5 w-5 shrink-0" />
-                </button>
+                </Btn>
               )}
             </div>
           );

@@ -152,15 +152,15 @@ export default function ProjectPage({ projectSlug }: ProjectPageProps) {
         <div id="app-main" className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden">
           <div className="border-border-enabled bg-background-white border-b">
             <div className="mx-auto w-full max-w-[1600px] px-6 pt-6">
-              <button
-                type="button"
+              <Btn
+                appearance="text"
                 onClick={() => {
                   navigateApp("/");
                 }}
-                className="typo-caption-1 text-label-assistant hover:text-label-normal mb-1 w-fit cursor-pointer text-left transition-colors"
+                className="typo-caption-1 text-label-assistant hover:text-label-normal mb-1 w-fit text-left transition-colors"
               >
                 ← 홈으로 돌아가기
-              </button>
+              </Btn>
             </div>
             <Header variant="sub" title="더미 폴더" className="!pt-3" />
           </div>
@@ -204,15 +204,15 @@ export default function ProjectPage({ projectSlug }: ProjectPageProps) {
       <div id="app-main" className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden">
         <div className="border-border-enabled bg-background-white shrink-0 border-b">
           <div className="mx-auto w-full max-w-[1600px] px-6 pt-6">
-            <button
-              type="button"
+            <Btn
+              appearance="text"
               onClick={() => {
                 navigateApp("/");
               }}
-              className="typo-caption-1 text-label-assistant hover:text-label-normal mb-1 w-fit cursor-pointer text-left transition-colors"
+              className="typo-caption-1 text-label-assistant hover:text-label-normal mb-1 w-fit text-left transition-colors"
             >
               ← 홈으로 돌아가기
-            </button>
+            </Btn>
           </div>
           <Header variant="sub" title={project.name} className="!pt-3" />
         </div>

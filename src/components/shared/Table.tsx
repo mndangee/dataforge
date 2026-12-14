@@ -21,7 +21,7 @@ export default function Table(props: ITableProps) {
       {/* table header */}
       <div className={`${headerRowClass}${props.stickyHeader ? " sticky top-0 z-20 shadow-sm" : ""}`}>
         {props.hasCheckBox && props.checkBoxStateList && props.setCheckBoxStateList && (
-          <CheckBox className="w-11 py-4" isAllCheckBox checkBoxStateList={props.checkBoxStateList} setCheckBoxStateList={props.setCheckBoxStateList} />
+          <CheckBox aria-label="전체 행 선택" className="w-11 py-4" isAllCheckBox checkBoxStateList={props.checkBoxStateList} setCheckBoxStateList={props.setCheckBoxStateList} />
         )}
 
         {props.header.map((headerItem, headerIdx) => (
@@ -47,6 +47,7 @@ export default function Table(props: ITableProps) {
               <div className={`${props.hasInput && "!border-0 !py-0 last:!border-b-1"} ${bodyRowClass}`}>
                 {props.hasCheckBox && props.checkBoxStateList && props.setCheckBoxStateList && (
                   <CheckBox
+                    aria-label={`${bodyIdx + 1}번째 행 선택`}
                     className={`${props.hasInput && "border-y-stroke-dark border-t-1 last:border-b-1"} h-10 w-11 py-4`}
                     value={props.getCheckBoxRowValue ? props.getCheckBoxRowValue(bodyItem, bodyIdx) : bodyIdx}
                     checkBoxStateList={props.checkBoxStateList}

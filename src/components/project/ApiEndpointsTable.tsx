@@ -1,6 +1,7 @@
 "use client";
 
 // React
+import Btn from "@/components/common/Btn";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 // Assets
@@ -183,22 +184,22 @@ function buildHeader(params: {
       cellClassName: "flex items-center",
       render: (row) => (
         <div className="flex items-center justify-end gap-3">
-          <button
-            type="button"
-            className="hover:text-label-neutral h-7 w-7 cursor-pointer rounded p-1.5 text-[#94A3B8] transition-colors"
+          <Btn
+            appearance="icon"
+            className="hover:text-label-neutral h-7 w-7 rounded p-1.5 text-[#94A3B8] transition-colors"
             aria-label="수정"
             onClick={() => onEdit(row)}
           >
             <EditIcon />
-          </button>
-          <button
-            type="button"
-            className="hover:text-label-neutral h-7 w-7 cursor-pointer rounded p-1.5 text-[#94A3B8] transition-colors"
+          </Btn>
+          <Btn
+            appearance="icon"
+            className="hover:text-label-neutral h-7 w-7 rounded p-1.5 text-[#94A3B8] transition-colors"
             aria-label="삭제"
             onClick={() => requestDelete(row)}
           >
             <DeleteIcon />
-          </button>
+          </Btn>
         </div>
       ),
     },
@@ -288,9 +289,9 @@ export default function ApiEndpointsTable({ endpoints, project, onListChange, on
             <p className="typo-body-2-normal text-label-normal font-semibold">{endpoint.tran || endpoint.name} 응답 {responses.length}개</p>
             {rankedConditions.length > 0 ? <p className="typo-caption-1 text-label-assistant mt-1">쿼리 조건이 많은 응답부터 자동으로 선택됩니다.</p> : null}
           </div>
-          <button type="button" className="typo-caption-1 text-label-primary cursor-pointer hover:underline" onClick={() => navigateApp(getApiDetailHref(project.id, endpoint))}>
+          <Btn appearance="text" className="typo-caption-1 text-label-primary hover:underline" onClick={() => navigateApp(getApiDetailHref(project.id, endpoint))}>
             API 상세 보기
-          </button>
+          </Btn>
         </div>
         <div className="space-y-2">
           {responses.map((response) => {
@@ -324,10 +325,9 @@ export default function ApiEndpointsTable({ endpoints, project, onListChange, on
                   {isDuplicateCondition ? <p className="typo-caption-1 mt-1 font-medium text-amber-700">동일한 조건이 있습니다. 목록에서 위 응답이 우선됩니다.</p> : null}
                 </div>
                 {isActive ? <span className="typo-caption-1 font-semibold text-emerald-700">사용 중</span> : (
-                  <button
-                    type="button"
+                  <Btn
+                    category="primary" variant size="small" width="auto"
                     disabled={applyingResponseValue === response.value}
-                    className="typo-caption-1 border-border-primary text-label-primary rounded-3 cursor-pointer border px-3 py-2 disabled:cursor-wait disabled:opacity-50"
                     onClick={() => {
                       void (async () => {
                         if (responseApplyInFlightRef.current) return;
@@ -348,11 +348,11 @@ export default function ApiEndpointsTable({ endpoints, project, onListChange, on
                     }}
                   >
                     {applyingResponseValue === response.value ? "적용 중" : "응답으로 사용"}
-                  </button>
+                  </Btn>
                 )}
-                <button type="button" className="typo-caption-1 text-label-assistant cursor-pointer hover:underline" onClick={() => navigateApp(getApiEditorHref(project.id, endpoint, response.editorType, response.value))}>
+                <Btn appearance="text" className="typo-caption-1 text-label-assistant hover:underline" onClick={() => navigateApp(getApiEditorHref(project.id, endpoint, response.editorType, response.value))}>
                   상세 보기
-                </button>
+                </Btn>
               </div>
             );
           })}

@@ -14,6 +14,9 @@ type CheckBoxSizeType = "small" | "medium";
 
 interface Iprops {
   className?: string;
+  /** 행 자체가 선택 컨트롤일 때 체크 표시만 그립니다. */
+  indicatorOnly?: boolean;
+  "aria-label"?: string;
   /** 비활성 여부 */
   disabled?: boolean;
   /** 전체 체크박스 여부 */
@@ -37,11 +40,11 @@ export default function CheckBox({ category = "checkbox", size = "medium", ...pr
 
   const checkBoxSize: Record<CheckBoxSizeType, string> = {
     small: `
-      [&_div]:typo-body-2-normal [&_div]:font-medium
+      [&_span]:typo-body-2-normal [&_span]:font-medium
       [&_svg]:w-6 [&_svg]:h-6
     `,
     medium: `
-      [&_div]:typo-body-1-normal [&_div]:font-medium
+      [&_span]:typo-body-1-normal [&_span]:font-medium
       [&_svg]:w-7 [&_svg]:h-7
     `,
   };
@@ -70,27 +73,35 @@ export default function CheckBox({ category = "checkbox", size = "medium", ...pr
     : value !== undefined && checkBoxStateList[value] === true;
   const isAnyChecked = groupValues.some(Boolean);
 
-  const updateTotalCheckBoxState = (event: React.MouseEvent<HTMLDivElement>): void => {
-    event.stopPropagation();
-    setCheckBoxStateList(Object.keys(checkBoxStateList).reduce((pre, cur) => ({ ...pre, [cur]: !isAnyChecked }), {}));
+  const toggle = (): void => {
+    if (isAllCheckBox) {
+      setCheckBoxStateList((current) => {
+        const next = !Object.values(current).some(Boolean);
+        return Object.fromEntries(Object.keys(current).map((key) => [key, next]));
+      });
+    } else if (value !== undefined) {
+      setCheckBoxStateList((before) => ({ ...before, [value]: before[value] !== true }));
+    }
   };
 
-  const updateCheckBoxState = (event: React.MouseEvent<HTMLDivElement>): void => {
-    event.stopPropagation();
-    if (value === undefined) return;
-
-    setCheckBoxStateList((before) => ({ ...before, [value]: before[value] !== true }));
-  };
-
+  const Container = props.indicatorOnly ? "span" : "label";
   return (
-    <div
-      className={` ${className} cn-center items-start gap-3 ${isChecked || isAnyChecked ? checkedCheckBoxCategory[category] : checkBoxCategory[category]} ${disabled ? "disabled cursor-no-drop opacity-50" : "cursor-pointer"} ${checkBoxSize[size]} `}
-      onClick={(event: React.MouseEvent<HTMLDivElement>) => {
-        if (disabled) return;
-        isAllCheckBox ? updateTotalCheckBoxState(event) : updateCheckBoxState(event);
-      }}
+    <Container
+      className={`${className ?? ""} cn-center relative items-start gap-3 rounded has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-blue-600 ${isChecked || isAnyChecked ? checkedCheckBoxCategory[category] : checkBoxCategory[category]} ${disabled ? "disabled cursor-no-drop opacity-50" : "cursor-pointer"} ${checkBoxSize[size]}`}
+      onClick={props.indicatorOnly ? undefined : (event) => event.stopPropagation()}
     >
-      <div className="flex-[0_0_auto]">
+      {!props.indicatorOnly && (
+        <input
+          type="checkbox"
+          className="sr-only"
+          checked={isChecked}
+          disabled={disabled}
+          aria-label={props["aria-label"]}
+          ref={(input) => { if (input) input.indeterminate = isAnyChecked && !isChecked; }}
+          onChange={toggle}
+        />
+      )}
+      <span className="flex-[0_0_auto]" aria-hidden="true">
         {isChecked ? (
           category === "checkbox" ? (
             <SelectedCheckBoxIcon />
@@ -104,9 +115,9 @@ export default function CheckBox({ category = "checkbox", size = "medium", ...pr
         ) : (
           <DefaultCheckIcon />
         )}
-      </div>
+      </span>
 
-      {label && <div className={`text-label-neutral flex-auto`}>{label}</div>}
-    </div>
+      {label && <span className="text-label-neutral flex-auto">{label}</span>}
+    </Container>
   );
 }

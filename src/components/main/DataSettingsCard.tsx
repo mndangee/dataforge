@@ -93,15 +93,15 @@ export default function DataSettingsCard({ onClose, onBusyChange }: DataSettings
         <div>
           <h2 className="typo-title-2 text-label-normal font-bold">데이터 및 설정 관리</h2>
         </div>
-        <button
-          type="button"
+        <Btn
+          appearance="icon"
           disabled={busy}
-          className="hover:bg-background-secondary-weak mt-1 cursor-pointer rounded p-1 text-neutral-900 disabled:cursor-not-allowed disabled:opacity-40"
+          className="hover:bg-background-secondary-weak mt-1 rounded p-1 text-neutral-900 disabled:cursor-not-allowed disabled:opacity-40"
           aria-label="닫기"
           onClick={onClose}
         >
           <CloseIcon />
-        </button>
+        </Btn>
       </header>
 
       <div className="px-6 py-6">

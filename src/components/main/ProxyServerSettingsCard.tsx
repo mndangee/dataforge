@@ -424,16 +424,16 @@ export default function ProxyServerSettingsCard({ onClose, onBusyChange }: Proxy
           <h2 className="typo-title-2 text-label-normal font-bold">더미 응답 연결</h2>
           <p className="typo-body-2-normal text-label-assistant mt-1">클라이언트의 요청 주소를 바꾸지 않고 저장한 더미 응답을 사용합니다.</p>
         </div>
-        <button type="button" disabled={saveBusy} className="hover:bg-background-secondary-weak mt-1 cursor-pointer rounded p-1 text-neutral-900 disabled:cursor-not-allowed disabled:opacity-40" aria-label="닫기" onClick={onClose}><CloseIcon /></button>
+        <Btn appearance="icon" disabled={saveBusy} className="hover:bg-background-secondary-weak mt-1 rounded p-1 text-neutral-900 disabled:cursor-not-allowed disabled:opacity-40" aria-label="닫기" onClick={onClose}><CloseIcon /></Btn>
       </header>
 
       <div className="px-6 py-5">
 
       <div className="flex items-center justify-between gap-4">
         <p className="typo-body-2-normal text-label-normal font-medium">처음 사용하시나요?</p>
-        <button type="button" className="typo-caption-1 text-label-neutral hover:text-label-normal cursor-pointer font-semibold underline underline-offset-4" onClick={() => setGuideOpen((open) => !open)}>
+        <Btn appearance="text" className="typo-caption-1 text-label-neutral hover:text-label-normal font-semibold underline underline-offset-4" aria-expanded={guideOpen} onClick={() => setGuideOpen((open) => !open)}>
           {guideOpen ? "연결 방법 접기" : "연결 방법 보기"}
-        </button>
+        </Btn>
       </div>
 
       {guideOpen ? (
@@ -443,7 +443,7 @@ export default function ProxyServerSettingsCard({ onClose, onBusyChange }: Proxy
               <h3 className="typo-body-1-normal text-label-normal font-semibold">처음 연결하시나요?</h3>
               <p className="typo-caption-1 text-label-assistant mt-1">클라이언트 코드를 수정하지 않아도 아래 세 단계로 더미 응답을 사용할 수 있습니다.</p>
             </div>
-            <button type="button" className="text-label-assistant cursor-pointer text-lg leading-none" aria-label="사용 방법 닫기" onClick={() => setGuideOpen(false)}>×</button>
+            <Btn appearance="icon" className="text-label-assistant text-lg leading-none" aria-label="사용 방법 닫기" onClick={() => setGuideOpen(false)}><CloseIcon className="h-4 w-4" /></Btn>
           </div>
           <ol className="mt-4 space-y-2">
             <li className="rounded-3 border-border-enabled grid grid-cols-[24px_112px_1px_minmax(0,1fr)] items-center gap-4 border bg-white px-4 py-3">
@@ -475,9 +475,9 @@ export default function ProxyServerSettingsCard({ onClose, onBusyChange }: Proxy
             <p className="typo-body-2-normal text-label-assistant mt-1">{diagnostics?.summary || runtimeError || "현재 서버 포트를 확인하고 연결을 시작해 주세요."}</p>
           </div>
           {diagnostics ? (
-          <button type="button" className="typo-caption-1 text-label-neutral hover:text-label-normal shrink-0 cursor-pointer font-semibold underline underline-offset-4" onClick={() => setDiagnosticsOpen((open) => !open)}>
+          <Btn appearance="text" className="typo-caption-1 text-label-neutral hover:text-label-normal shrink-0 font-semibold underline underline-offset-4" aria-expanded={diagnosticsOpen} onClick={() => setDiagnosticsOpen((open) => !open)}>
             {diagnosticsOpen ? "연결 상태 접기" : "연결 상태 자세히 보기"}
-          </button>
+          </Btn>
           ) : null}
         </div>
       </section>
@@ -543,13 +543,13 @@ export default function ProxyServerSettingsCard({ onClose, onBusyChange }: Proxy
             {autoStartDraft ? (
               <div className="mt-4 space-y-4">
                 <p className="typo-caption-1 text-label-assistant">DummyBridge가 현재 서버를 안전하게 전환하고, 연결을 끊으면 원래 포트로 되돌립니다.</p>
-                <label className="block">
-                  <span className="typo-body-2-normal text-label-normal font-medium">서버 코드 폴더</span>
+                <div className="block">
+                  <label htmlFor="server-workdir" className="typo-body-2-normal text-label-normal font-medium">서버 코드 폴더</label>
                   <div className="mt-2 flex gap-2">
-                    <Input value={workdirDraft} width="100%" size="small" placeholder="/Users/…/project/server" disabled={saveBusy || running} error={Boolean(error?.fields?.includes("workdir"))} onChange={(event) => { setWorkdirDraft(event.target.value); clearError(); }} />
-                    <button type="button" className="typo-body-2-normal h-8 shrink-0 cursor-pointer rounded border border-gray-300 bg-white px-4 text-label-normal disabled:cursor-not-allowed disabled:opacity-50" disabled={saveBusy || running} onClick={() => void selectServerDirectory()}>폴더 선택</button>
+                    <Input id="server-workdir" value={workdirDraft} width="100%" size="small" placeholder="/Users/…/project/server" disabled={saveBusy || running} error={Boolean(error?.fields?.includes("workdir"))} onChange={(event) => { setWorkdirDraft(event.target.value); clearError(); }} />
+                    <Btn category="secondary" variant size="small" width="auto" disabled={saveBusy || running} onClick={() => void selectServerDirectory()}>폴더 선택</Btn>
                   </div>
-                </label>
+                </div>
                 <label className="block">
                   <span className="typo-body-2-normal text-label-normal font-medium">감지된 실행 방법</span>
                   <p className="typo-caption-1 text-label-assistant mt-1 mb-2">{commandHint || "폴더를 선택하면 자동으로 설정합니다. 필요한 경우에만 직접 수정하세요."}</p>
@@ -583,9 +583,9 @@ export default function ProxyServerSettingsCard({ onClose, onBusyChange }: Proxy
               </div>
               {error.technicalDetail ? (
                 <div className="mt-3">
-                  <button type="button" className="typo-caption-1 cursor-pointer font-semibold text-red-800 underline underline-offset-4" onClick={() => setTechnicalErrorOpen((open) => !open)}>
+                  <Btn appearance="text" className="typo-caption-1 font-semibold text-red-800 underline underline-offset-4" aria-expanded={technicalErrorOpen} onClick={() => setTechnicalErrorOpen((open) => !open)}>
                     {technicalErrorOpen ? "기술 정보 접기" : "기술 정보 보기"}
-                  </button>
+                  </Btn>
                   {technicalErrorOpen ? <pre className="typo-caption-1 mt-2 max-h-32 overflow-auto whitespace-pre-wrap break-all rounded-3 bg-red-100/70 p-3 text-left text-red-900">{error.technicalDetail}</pre> : null}
                 </div>
               ) : null}

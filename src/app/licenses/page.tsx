@@ -1,3 +1,4 @@
+import Btn from "@/components/common/Btn";
 import { navigateApp } from "@/libs/app-navigation";
 
 // Internal
@@ -27,13 +28,13 @@ export default function LicensesPage() {
     <main className="flex h-full min-h-0 flex-1 flex-col overflow-hidden">
       <div className="border-border-enabled bg-background-white shrink-0 border-b">
         <div className="mx-auto w-full max-w-[1600px] px-6 pt-6">
-          <button
-            type="button"
+          <Btn
+            appearance="text"
             onClick={goBackOrHome}
-            className="typo-caption-1 text-label-assistant hover:text-label-normal mb-1 w-fit cursor-pointer text-left transition-colors"
+            className="typo-caption-1 text-label-assistant hover:text-label-normal mb-1 w-fit text-left transition-colors"
           >
             ← 뒤로
-          </button>
+          </Btn>
         </div>
         <Header variant="main" title="Open Source Licenses" className="!pt-3" />
       </div>

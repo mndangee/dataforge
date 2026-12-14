@@ -2,8 +2,8 @@ type WidthUnitType = "px" | "%" | "em" | "vh";
 type BtnCategoryType = "primary" | "secondary";
 type BtnSizeType = "large" | "medium" | "small";
 
-export interface IButtonProps {
-  className?: string;
+export interface IButtonProps extends Omit<React.ButtonHTMLAttributes<HTMLButtonElement>, "type"> {
+  appearance?: "button" | "text" | "icon";
   /** 버튼 내용(텍스트) */
   children: React.ReactNode;
   /** 버튼 카테고리, 디자인 시스템(피그마 컨벤션) */
@@ -18,15 +18,12 @@ export interface IButtonProps {
   endIcon?: React.ReactNode;
   /** 버튼 가로 길이 */
   width?: `${number}${WidthUnitType}` | number | "auto";
-  /** 비활성 여부 */
-  disabled?: boolean;
-  /** 버튼 클릭 시 이벤트 동작 */
-  onClick?: () => void;
 }
 
-export default function Btn({ category = "primary", size = "medium", ...props }: IButtonProps) {
-  const btnWidth = props.width ? (typeof props.width === "string" ? props.width : `${props.width}px`) : "100%";
-
+export default function Btn({
+  appearance = "button", category = "primary", size = "medium", variant, width,
+  startIcon, endIcon, children, className = "", style, ...nativeProps
+}: IButtonProps): React.JSX.Element {
   const btnCategory: Record<BtnCategoryType, string> = {
     primary: "text-label-common bg-background-primary [&:not(:disabled)]:hover:bg-background-primary-hover",
     secondary: "text-label-common bg-background-secondary [&:not(:disabled)]:hover:bg-background-secondary-hover",
@@ -43,15 +40,20 @@ export default function Btn({ category = "primary", size = "medium", ...props }:
     small: "typo-caption-1 h-8 px-4 gap-2",
   };
 
+  const appearanceClass = {
+    button: `${variant ? variantCategory[category] : btnCategory[category]} ${btnSize[size]} cn-center box-border shrink-0 whitespace-nowrap rounded-3 leading-none font-medium`,
+    icon: "inline-flex shrink-0 items-center justify-center",
+    text: "",
+  };
+
   return (
     <button
+      {...nativeProps}
       type="button"
-      className={`${props.variant ? variantCategory[category] : btnCategory[category]} ${btnSize[size]} ${props.className ?? ""} cn-center box-border shrink-0 cursor-pointer whitespace-nowrap rounded-3 leading-none font-medium disabled:cursor-no-drop disabled:opacity-50`}
-      style={{ width: btnWidth }}
-      onClick={props.onClick}
-      disabled={props.disabled}
+      className={`${appearanceClass[appearance]} cursor-pointer disabled:cursor-no-drop disabled:opacity-50 ${className}`}
+      style={{ ...style, width: width ?? style?.width ?? (appearance === "button" ? "100%" : undefined) }}
     >
-      {props.startIcon ?? ""} {props.children} {props.endIcon ?? ""}
+      {startIcon}{children}{endIcon}
     </button>
   );
 }

@@ -32,7 +32,7 @@ export interface ITextAreaProps {
   onBlur?: () => void;
 }
 
-export default function TextArea({ size = "medium", ...args }: ITextAreaProps) {
+export default function TextArea({ size = "medium", ...args }: ITextAreaProps): React.JSX.Element {
   const props = { ...args, size };
 
   const [isFocus, setIsFocus] = useState<boolean>(false);
@@ -53,7 +53,7 @@ export default function TextArea({ size = "medium", ...args }: ITextAreaProps) {
 
   return (
     <div
-      className={` ${isFocus && "outline-border-primary outline-2"} ${props.error && "!outline-border-negative"} ${props.disabled ? "!outline-border-week placeholder:text-label-disabled" : "hover:outline-border-primary"} rounded-4 outline-border-enabled flex w-full items-center gap-3 overflow-hidden outline outline-1`}
+      className={`${props.className ?? ""} ${isFocus && "outline-border-primary outline-2"} ${props.error && "!outline-border-negative"} ${props.disabled ? "!outline-border-week placeholder:text-label-disabled" : "hover:outline-border-primary"} rounded-4 outline-border-enabled flex w-full items-center gap-3 overflow-hidden outline outline-1`}
       style={{ width: inputWidth }}
     >
       <TextareaAutosizeProps
@@ -61,8 +61,14 @@ export default function TextArea({ size = "medium", ...args }: ITextAreaProps) {
         placeholder={props.placeholder}
         disabled={props.disabled}
         value={props.value}
-        onFocus={() => setIsFocus(true)}
-        onBlur={() => setIsFocus(false)}
+        onFocus={() => {
+          setIsFocus(true);
+          props.onFocus?.();
+        }}
+        onBlur={() => {
+          setIsFocus(false);
+          props.onBlur?.();
+        }}
         onChange={props.onChange}
         onKeyDown={props.onKeyDown}
         onClick={(e) => e.stopPropagation()}
