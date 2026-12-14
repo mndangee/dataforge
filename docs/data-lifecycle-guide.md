@@ -49,7 +49,7 @@
 
 ### 3.2 Electron에서 실제로 디스크에 생기는 것
 
-**`project-fs:create`** (`src/electron/main/project-fs.ts`, `ipcMain.handle("project-fs:create", …)`)
+**`project-fs:create`** (`src/electron/main/project-fs.ts`, `handle("project-fs:create", …)`)
 
 - 루트: `getProjectsRoot()` → `join(app.getPath("userData"), "DummyBridge-projects")`
 - 새 폴더: 이름 슬러그 기반 + 충돌 시 `project-2`, `project-3` … (`uniqueFolderName`)

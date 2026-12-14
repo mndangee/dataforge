@@ -21,12 +21,11 @@ usage() {
   cat <<'EOF'
 사용법:
   ./run-mac              # 소스에서 개발 모드 실행 (권장, 서명 불필요)
-  ./run-mac --app        # 로컬 .app 빌드 후 실행 (서명 없음)
+  ./run-mac --app        # 로컬 .app 검증 후 실행
   npm run run:mac
   npm run run:mac:app
 
---app 은 dist/ 아래 DummyBridge.app 을 서명 없이 빌드한 뒤 Gatekeeper 격리(xattr)를
-제거하고 실행합니다. 팀 배포용 DMG 다운로드는 필요 없습니다.
+--app은 dist/의 앱 무결성을 확인한 뒤 엽니다. 앱이 없으면 소스에서 임시 서명된 앱을 빌드합니다.
 EOF
 }
 
@@ -61,14 +60,14 @@ esac
 if [[ "$MODE" == "dev" ]]; then
   echo "[run-mac] 개발 모드 — npm install 후 소스에서 바로 실행합니다 (Apple 개발자 등록 불필요)."
   echo "[run-mac] 종료: Ctrl+C"
-  exec npx electron-vite dev
+  exec npm run dev
 fi
 
 APP_PATH=""
 if APP_PATH="$(find_built_app)"; then
   echo "[run-mac] 기존 빌드 사용: $APP_PATH"
 else
-  echo "[run-mac] .app 이 없어 서명 없이 빌드합니다 (build:mac:unsigned)..."
+  echo "[run-mac] .app 이 없어 로컬 임시 서명으로 빌드합니다 (build:mac:unsigned)..."
   npm run build:mac:unsigned
   APP_PATH="$(find_built_app)" || true
 fi
@@ -78,10 +77,8 @@ if [[ -z "$APP_PATH" || ! -d "$APP_PATH" ]]; then
   exit 1
 fi
 
-echo "[run-mac] 로컬 임시 서명과 Gatekeeper 격리 속성 정리 후 실행합니다."
-if command -v codesign >/dev/null 2>&1; then
-  codesign --force --deep --sign - "$APP_PATH"
+if ! /usr/bin/codesign --verify --deep --strict "$APP_PATH"; then
+  echo "[run-mac] 앱 무결성을 확인할 수 없습니다. npm run build:mac:unsigned로 다시 빌드해 주세요."
+  exit 1
 fi
-xattr -cr "$APP_PATH" 2>/dev/null || true
-open "$APP_PATH"
-echo "[run-mac] 실행했습니다: $APP_PATH"
+exec /usr/bin/open "$APP_PATH"

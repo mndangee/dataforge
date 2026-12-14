@@ -8,4 +8,4 @@ if [ -s "$NVM_DIR/nvm.sh" ]; then
   nvm use
 fi
 
-exec npx electron-vite dev
+exec npm run dev
