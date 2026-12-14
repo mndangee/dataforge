@@ -88,7 +88,7 @@ export default function ProxyServerSettingsCard({ onClose, onBusyChange }: Proxy
   const [saveBusy, setSaveBusy] = useState(false);
   const [runtimeStatus, setRuntimeStatus] = useState<MockProxyStatus | null>(null);
   const [diagnostics, setDiagnostics] = useState<ProxyDiagnostics | null>(null);
-  const [takeoverConfirm, setTakeoverConfirm] = useState<{ port: number; detail: string } | null>(null);
+  const [takeoverConfirm, setTakeoverConfirm] = useState<{ port: number; detail: string; token: string } | null>(null);
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
   const [resetNotice, setResetNotice] = useState<string | null>(null);
   const [connectionProgress, setConnectionProgress] = useState<ProxyConnectionProgress>(() => ({ stage: "idle", startedAt: null, updatedAt: Date.now() }));
@@ -149,9 +149,9 @@ export default function ProxyServerSettingsCard({ onClose, onBusyChange }: Proxy
     });
   }, [runtimeStatus, saveBusy]);
 
-  const startProxy = async (takeoverConfirmed = false): Promise<void> => {
+  const startProxy = async (confirmationToken?: string): Promise<void> => {
     if (operationInFlightRef.current) return;
-    updateConnectionStage("validating", !takeoverConfirmed);
+    updateConnectionStage("validating", !confirmationToken);
     clearError();
     const clientPort = parsePort(clientPortDraft);
     const upstreamPort = parsePort(upstreamPortDraft);
@@ -181,12 +181,12 @@ export default function ProxyServerSettingsCard({ onClose, onBusyChange }: Proxy
         setCommandHint(`${detected.packageManager} · ${detected.script} 자동 감지`);
       }
       if (autoStartDraft && workdir) {
-        updateConnectionStage(takeoverConfirmed ? "switching-current-port" : "checking-current-port");
-        const takeover = await prepareProxyTakeover(clientPort, upstreamPort, workdir, serverCommand, takeoverConfirmed);
+        updateConnectionStage(confirmationToken ? "switching-current-port" : "checking-current-port");
+        const takeover = await prepareProxyTakeover(clientPort, upstreamPort, workdir, serverCommand, confirmationToken);
         if (!takeover.ok) {
-          if (takeover.error === "confirmation-required") {
+          if (takeover.error === "confirmation-required" && takeover.token) {
             updateConnectionStage("waiting-for-takeover-confirmation");
-            setTakeoverConfirm({ port: takeover.port ?? clientPort, detail: takeover.detail ?? "사용 중인 서버를 종료한 뒤 DummyBridge로 전환합니다." });
+            setTakeoverConfirm({ token: takeover.token, port: takeover.port ?? clientPort, detail: takeover.detail ?? "사용 중인 서버를 종료한 뒤 DummyBridge로 전환합니다." });
           } else {
             showError(setupErrorFromTechnical("takeover", `${takeover.error}${takeover.detail ? `: ${takeover.detail}` : ""}`, "현재 포트를 사용 중인 기존 서버를 종료하지 못했습니다.", ["clientPort"]));
           }
@@ -395,7 +395,7 @@ export default function ProxyServerSettingsCard({ onClose, onBusyChange }: Proxy
         }}
         onConfirm={async () => {
           setTakeoverConfirm(null);
-          await startProxy(true);
+          if (takeoverConfirm) await startProxy(takeoverConfirm.token);
         }}
       />
       <ConfirmModal

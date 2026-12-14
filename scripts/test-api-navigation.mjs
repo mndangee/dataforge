@@ -81,11 +81,13 @@ async function verifyRequestTranIds(call, clientPort, mockPort, upstreamPort) {
   const update = async (config) => assert.ok((await call("setAppProxyConfig", config)).ok);
   const post = async (name, options, query = {}) => {
     const path = "/api?" + new URLSearchParams({ check: name, ...query });
+    const previous = (await call("getRecentProxyRequests"))[0]?.id;
     const response = await fetch(`http://127.0.0.1:${clientPort}${path}`, { method: "POST", ...options });
     const text = await response.text();
     assert.equal(response.headers.has("x-dummybridge-tran-id"), false, name);
-    const record = (await call("getRecentProxyRequests")).find((item) => item.path === path);
-    assert.ok(record, name);
+    const [record] = await call("getRecentProxyRequests");
+    assert.notEqual(record?.id, previous, name);
+    assert.equal(record.path, "/api", name);
     return { record, text, status: response.status };
   };
 
@@ -212,7 +214,8 @@ async function verifyResponseTiming(call, clientPort, upstreamPort) {
       headers: { "x-tran-id": tran },
       signal: AbortSignal.timeout(5000),
     });
-  const history = async (path) => (await call("getRecentProxyRequests")).filter((row) => row.path === path);
+  const previousIds = new Set((await call("getRecentProxyRequests")).map((row) => row.id));
+  const history = async (tran) => (await call("getRecentProxyRequests")).filter((row) => !previousIds.has(row.id) && row.tranId === tran);
   const timed = [];
   upstream.listen(upstreamPort, "127.0.0.1");
   await once(upstream, "listening");
@@ -224,13 +227,13 @@ async function verifyResponseTiming(call, clientPort, upstreamPort) {
     ]) {
       const response = await start(path, tran);
       assert.equal(response.status, 200);
-      assert.equal((await history(path)).length, 0, `${result} 본문 전송 중에 완료 기록이 없어야 함`);
+      assert.equal((await history(tran)).length, 0, `${result} 본문 전송 중에 완료 기록이 없어야 함`);
       await delay(300);
       gate.resolve();
       const payload = await response.json();
       if (result === "mock") assert.equal(payload.responseMessage.body.owner, "Detail default");
       else assert.deepEqual(payload, { done: true });
-      const records = await history(path);
+      const records = await history(tran);
       assert.equal(records.length, 1, `${result} 전송 완료 기록 수`);
       const [row] = records;
       assert.equal(row.result, result);
@@ -243,7 +246,7 @@ async function verifyResponseTiming(call, clientPort, upstreamPort) {
     assert.equal(partial.status, 200);
     interrupt.resolve();
     await assert.rejects(partial.text());
-    const interrupted = await history(interruptedPath);
+    const interrupted = await history("DEMO.INTERRUPTED");
     assert.equal(interrupted.length, 1);
     assert.equal(interrupted[0].result, "error");
     assert.equal(interrupted[0].tranId, "DEMO.INTERRUPTED");
@@ -553,8 +556,10 @@ async function verify(contents, profile) {
     await navigate("/api/detailApi?projectId=beta&apiId=beta-detail");
     await click("Array.from(document.querySelectorAll('#app-main .typo-body-1-normal')).find(el => el.textContent === 'Detail test')", "상세 테스트 응답 선택");
     await verifyLiveResponseChange(call, profile, clientPort, port, async () => {
+      await waitFor("Array.from(document.querySelectorAll('#app-main .typo-heading-2')).some(el => el.textContent === 'Detail test')", "적용할 테스트 응답 제목");
       await clickButton("응답으로 사용");
-      await waitFor("document.querySelector('#app-main')?.innerText.includes('사용중')", "상세 테스트 응답 적용");
+      await waitFor("Array.from(document.querySelectorAll('#app-main .typo-heading-2')).some(el => el.textContent === 'Detail test' && el.nextElementSibling?.textContent === '사용중')", "상세 테스트 응답 적용");
+      assert.equal((await call("getAppProxyConfig")).mockResponseValuesByApi?.beta?.["beta-detail"], "detail-test", "UI에 표시한 응답 선택을 디스크에 저장");
     });
     assert.equal(await requestOwner("DEMO.DETAIL"), "Detail test");
     assert.equal(await requestOwner(tranId), "Alpha", "다른 트랜을 적용해도 공유 트랜은 Alpha 유지");

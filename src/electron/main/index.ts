@@ -1,5 +1,7 @@
 import { app, shell, BrowserWindow, ipcMain } from "electron";
 import { join } from "path";
+import { pathToFileURL } from "node:url";
+import { handle, trustRenderer } from "./trusted-ipc";
 import { migrateLegacyUserData } from "./legacy-user-data";
 import { electronApp, optimizer, is } from "@electron-toolkit/utils";
 
@@ -140,11 +142,9 @@ function createWindow(): void {
 
   // HMR for renderer base on electron-vite cli.
   // Load the remote URL for development or the local html file for production.
-  if (is.dev && process.env["ELECTRON_RENDERER_URL"]) {
-    mainWindow.loadURL(process.env["ELECTRON_RENDERER_URL"]);
-  } else {
-    mainWindow.loadFile(join(__dirname, "../renderer/index.html"));
-  }
+  const url = (is.dev && process.env["ELECTRON_RENDERER_URL"]) || pathToFileURL(join(__dirname, "../renderer/index.html")).href;
+  trustRenderer(mainWindow.webContents, url);
+  void mainWindow.loadURL(url);
 }
 
 // This method will be called when Electron has finished
@@ -181,14 +181,11 @@ if (!hasSingleInstanceLock) {
     optimizer.watchWindowShortcuts(window);
   });
 
-  // IPC test
-  ipcMain.on("ping", () => console.log("pong"));
-
   /** IPC는 app.ready 이후에만 등록(Electron 버전에 따른 핸들러 유실 방지) */
   registerProjectFsIpc();
   registerMockProxyIpc();
   ipcMain.removeHandler("proxy:get-startup-recovery-notice");
-  ipcMain.handle("proxy:get-startup-recovery-notice", async () => {
+  handle("proxy:get-startup-recovery-notice", async () => {
     await startupInitialization;
     const notice = startupRecoveryNotice;
     startupRecoveryNotice = null;

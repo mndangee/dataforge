@@ -1,0 +1,110 @@
+name: Verify desktop packages
+on:
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+concurrency:
+  group: desktop-packages-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.event_name == 'pull_request' || (github.ref_type == 'tag' && startsWith(github.ref_name, 'v'))
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 28
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - name: Verify dependencies and source
+        run: |
+          npm ci --no-audit --no-fund
+          npm audit
+          npm audit signatures
+          npm run build
+          git diff --exit-code -- src/json/licenses.json
+          node --test scripts/test-security.mjs
+          node scripts/test-folder-import.mjs
+          node scripts/test-profile-migration.mjs
+          node scripts/test-api-navigation.mjs
+      - name: Package and open Windows portable executable
+        if: runner.os == 'Windows'
+        run: |
+          npm exec -- electron-builder --win portable --x64 --publish never
+          mkdir -p release-assets
+          cp dist/*-windows-x64.exe release-assets/
+          node scripts/test-packaged.mjs release-assets/*-windows-x64.exe
+      - name: Package and open macOS application from release ZIP
+        if: runner.os == 'macOS'
+        env:
+          # The unsigned build explicitly selects ad hoc signing without a certificate or secrets.
+          CSC_FOR_PULL_REQUEST: 'true'
+        run: |
+          npm run bundle:mac:unsigned:arm64
+          version=$(node -p 'require("./package.json").version')
+          mkdir -p release-assets "$RUNNER_TEMP/zip-test"
+          cp dist/*-macos-arm64.dmg dist/DummyBridge-arm64-macos.zip release-assets/
+          cp dist/DummyBridge-arm64-macos.zip "release-assets/DummyBridge-${version}-macos-arm64.zip"
+          ditto -x -k dist/DummyBridge-arm64-macos.zip "$RUNNER_TEMP/zip-test"
+          bundle="$RUNNER_TEMP/zip-test/DummyBridge-arm64-macos"
+          test -x "$bundle/open.mac.command"
+          codesign --verify --deep --strict "$bundle/DummyBridge.app"
+          node scripts/test-packaged.mjs "$bundle/DummyBridge.app/Contents/MacOS/DummyBridge"
+      - name: Check tag version
+        if: github.event_name == 'workflow_dispatch'
+        run: test "$GITHUB_REF_NAME" = "v$(node -p 'require("./package.json").version')"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          name: package-${{ runner.os }}
+          path: release-assets/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+  attach:
+    needs: build
+    if: github.event_name == 'workflow_dispatch' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: package-*
+          path: release-assets
+          merge-multiple: true
+      - name: Verify required assets and calculate checksums
+        working-directory: release-assets
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          files=("DummyBridge-${version}-windows-x64.exe" "DummyBridge-${version}-macos-arm64.zip" "DummyBridge-${version}-macos-arm64.dmg" "DummyBridge-arm64-macos.zip")
+          sha256sum "${files[@]}" > SHA256SUMS.txt
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: release-assets/*
+          create-storage-record: false
+      - name: Verify provenance and attach to the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for file in release-assets/*; do gh attestation verify "$file" --repo "$GITHUB_REPOSITORY" --source-ref "$GITHUB_REF"; done
+          test "$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft -q .isDraft)" = true
+          gh release upload "$GITHUB_REF_NAME" release-assets/* --repo "$GITHUB_REPOSITORY"

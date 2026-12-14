@@ -61,7 +61,7 @@
   },
   {
     "name": "electron",
-    "version": "45.4.1",
+    "version": "45.7.0",
     "license": "MIT",
     "repository": "https://github.com/electron/electron"
   },
@@ -79,7 +79,7 @@
   },
   {
     "name": "eslint",
-    "version": "9.39.3",
+    "version": "9.39.5",
     "license": "MIT",
     "repository": "eslint/eslint"
   },

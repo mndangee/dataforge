@@ -190,7 +190,7 @@ function App(): React.JSX.Element {
         <ApiJsonPage key={locationKey} api={api} />
       );
     } else {
-      page = <ProjectApiPage key={api.project.id} api={api} />;
+      page = <ProjectApiPage key={JSON.stringify([api.project.id, api.endpoint.id])} api={api} />;
     }
   } else if (route === "licenses") {
     page = <LicensesPage />;
