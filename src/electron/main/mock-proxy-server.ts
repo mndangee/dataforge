@@ -1,12 +1,14 @@
 import { folderForTran, transactionKey } from "../../libs/projects/mock-selection";
 import type { ApiIdentity } from "../../libs/projects/api-identity";
-import http from "node:http";
+import type http from "node:http";
+import { classifyRequest, denyRequest, listenLocal, readRequestBody, type LocalListener } from "./local-http";
 import net from "node:net";
 import { promises as fs } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 
 import { ipcMain } from "electron";
+import { handle } from "./trusted-ipc";
 import { readRequestKeys } from "./request-tran-id";
 import type { AppProxyConfig, MockProfileType } from "@/types";
 
@@ -29,7 +31,6 @@ import {
   readMockProjectCatalog,
   readAppProxyConfigDisk,
   readResponsesStoreFromDisk,
-  type ProjectManifest,
   type ResponseStoreFile,
   type MockProjectFiles,
 } from "./project-fs";
@@ -42,7 +43,7 @@ type StoreRow = {
   queryParams?: Record<string, string>;
 };
 
-let activeServer: http.Server | null = null;
+let activeServer: LocalListener | null = null;
 let activePort: number | null = null;
 let lastError: string | undefined;
 let applyQueue: Promise<void> = Promise.resolve();
@@ -123,10 +124,10 @@ export function registerMockProxyIpc(): void {
   ipcMain.removeHandler("mock-proxy:diagnostics");
   ipcMain.removeHandler("mock-proxy:recentRequests");
   ipcMain.removeHandler("mock-proxy:clearRecentRequests");
-  ipcMain.handle("mock-proxy:status", () => getMockProxyStatus());
-  ipcMain.handle("mock-proxy:diagnostics", () => getMockProxyDiagnostics());
-  ipcMain.handle("mock-proxy:recentRequests", () => getRecentProxyRequests());
-  ipcMain.handle("mock-proxy:clearRecentRequests", async () => {
+  handle("mock-proxy:status", () => getMockProxyStatus());
+  handle("mock-proxy:diagnostics", () => getMockProxyDiagnostics());
+  handle("mock-proxy:recentRequests", () => getRecentProxyRequests());
+  handle("mock-proxy:clearRecentRequests", async () => {
     await clearRecentProxyRequests();
     return { ok: true };
   });
@@ -229,33 +230,17 @@ export async function stopMockProxyServer(): Promise<void> {
   const s = activeServer;
   activeServer = null;
   activePort = null;
-  if (!s) return;
-  await new Promise<void>((resolve) => {
-    s.close(() => resolve());
-  });
+  await s?.close();
 }
 
-/** 모든 프로젝트의 linkedClients 허용 출처를 합집합으로 적용 */
-function buildMergedCorsHeaders(manifests: ProjectManifest[], req: http.IncomingMessage): Record<string, string> {
-  const allowed = new Set<string>();
-  for (const m of manifests) {
-    for (const c of m.linkedClients ?? []) {
-      for (const o of c.allowedOrigins) {
-        if (o) allowed.add(o);
-      }
-    }
-  }
-  const origin = typeof req.headers.origin === "string" ? req.headers.origin : undefined;
-  const base: Record<string, string> = {
+function corsHeaders(origin: string | undefined): Record<string, string> {
+  return {
+    Vary: "Origin",
+    "X-Content-Type-Options": "nosniff",
     "Access-Control-Allow-Methods": "GET,POST,PUT,PATCH,DELETE,OPTIONS",
     "Access-Control-Allow-Headers": "Origin, X-Requested-With, Content-Type, Accept, Authorization, Cache-Control, X-DIRECT-CLIENT-ID, Header, X-Tran-Id, TranId, X-Mock-Key",
+    ...(origin ? { "Access-Control-Allow-Origin": origin } : {}),
   };
-  if (allowed.size === 0 || !origin) {
-    base["Access-Control-Allow-Origin"] = "*";
-  } else if (allowed.has(origin)) {
-    base["Access-Control-Allow-Origin"] = origin;
-  }
-  return base;
 }
 
 function parseMockApiPath(pathname: string): string | null {
@@ -635,11 +620,18 @@ async function readProjectFallbackDummyRaw(responseDirectory: string | null | un
 }
 
 async function handleMockRequest(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+  const access = classifyRequest(req);
+  if (access === "denied") return denyRequest(req, res);
   const snapshot = await getMockRuntimeSnapshot();
   const diskCfg = snapshot.config;
-  const allProjects = snapshot.projects;
-  const manifests = allProjects.map((project) => project.manifest);
-  const cors = buildMergedCorsHeaders(manifests, req);
+  const origin = req.headers.origin;
+  const allProjects = access === "linked"
+    ? snapshot.projects.filter((project) => project.manifest.linkedClients?.some((client) => client.allowedOrigins.includes(origin!)))
+    : snapshot.projects;
+  if (access === "linked" && !allProjects.length) return denyRequest(req, res);
+  const cors = corsHeaders(origin);
+  const body = await readRequestBody(req, res);
+  if (body === null) return;
 
   const url = URL.parse(req.url ?? "/", "http://127.0.0.1");
   const searchParams = mergePageQueryParams(url?.searchParams ?? new URLSearchParams(), req.headers.referer);
@@ -651,15 +643,7 @@ async function handleMockRequest(req: http.IncomingMessage, res: http.ServerResp
   }
 
   const method = req.method ?? "GET";
-  const rawBody =
-    method === "GET" || method === "HEAD"
-      ? ""
-      : await new Promise<string>((resolve, reject) => {
-          const chunks: Buffer[] = [];
-          req.on("data", (c) => chunks.push(Buffer.from(c)));
-          req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
-          req.on("error", reject);
-        });
+  const rawBody = body.toString("utf8");
   const methodOk = ["GET", "POST", "PUT", "PATCH", "DELETE"].includes(method);
   const profile = diskCfg.mockProfile ?? "legacy-tran-envelope";
   const { lookupKey, tranId } = await resolveMockLookupKey(profile, req, url, searchParams, rawBody);
@@ -718,7 +702,7 @@ async function handleMockRequest(req: http.IncomingMessage, res: http.ServerResp
   }
   let rawConfig: string | null = pickedConfig?.configuration ?? null;
 
-  if (rawConfig == null) {
+  if (rawConfig == null && access === "local") {
     const fallbackPath = diskCfg.proxyServer.fallbackResponseDirectory;
     for (const key of expandMockPathKeys(lookupKey, tranAliases)) {
       const fromProjectFallback = await readProjectFallbackDummyRaw(fallbackPath, key);
@@ -766,7 +750,7 @@ async function handleMockRequest(req: http.IncomingMessage, res: http.ServerResp
     res.setHeader("X-DummyBridge-Tran-Id", encodeURIComponent(tranId ?? pickedConfig?.tranId ?? ""));
   }
   if (profile === "legacy-tran-envelope" && tranId) {
-    res.writeHead(200, { "Content-Type": "application/javascript; charset=utf-8", ...cors, ...selectionHeaders });
+    res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", ...cors, ...selectionHeaders });
     res.end(wrapEnvelopeResponse(tranId, parsed));
     return;
   }
@@ -789,7 +773,7 @@ async function applyMockProxyFromConfigNow(): Promise<void> {
   } else if (config.proxyServer.enabled) {
     const port = config.proxyServer.port;
 
-    const server = http.createServer((req, res) => {
+    const serve: http.RequestListener = (req, res) => {
       void handleMockRequest(req, res).catch((err: unknown) => {
         lastError = err instanceof Error ? err.message : String(err);
         if (res.headersSent) {
@@ -799,26 +783,14 @@ async function applyMockProxyFromConfigNow(): Promise<void> {
         res.writeHead(500, { "Content-Type": "text/plain; charset=utf-8" });
         res.end("mock proxy request failed");
       });
-    });
+    };
 
     try {
-      await new Promise<void>((resolve, reject) => {
-        const onErr = (err: Error) => {
-          server.off("error", onErr);
-          reject(err);
-        };
-        server.once("error", onErr);
-        server.listen({ port, host: "::", ipv6Only: false }, () => {
-          server.off("error", onErr);
-          resolve();
-        });
-      });
-      activeServer = server;
+      activeServer = await listenLocal(port, serve);
       activePort = port;
     } catch (err: unknown) {
       const e = err as NodeJS.ErrnoException;
       lastError = e?.message ?? String(err);
-      server.close();
     }
   }
 

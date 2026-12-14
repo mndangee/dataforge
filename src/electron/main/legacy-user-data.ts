@@ -1,13 +1,15 @@
-import { createHash } from "node:crypto";
+import { checkEntry, isSafeProjectFolderName } from "./project-paths";
+import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { copyFile, cp, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 
 const projectsDir = "DummyBridge-projects";
 const previousProjectsDir = "DataForge-projects";
 const completed = ".legacy-data-migrated-to-dummybridge-v2";
 const firstMigration = ".legacy-data-migrated-to-dummybridge";
 const pendingBrowserFolders = ".legacy-browser-folders-pending";
+const stateFiles = ["proxy-app-config.json", "recent-proxy-requests.json", "import-source-registry.json", "import-interface-source.json", "active-proxy-takeover.json"];
 const migrationWork = ".legacy-folder-migration";
 const deletedDuringMigration = ".legacy-folder-deletions";
 
@@ -64,6 +66,7 @@ async function getSources(appData: string, current: Profile): Promise<Profile[]>
     if (!names.includes(name) || (name === "proxy" && proxyAlreadyMigrated)) continue;
     const path = join(appData, name);
     if (path === current.path) continue;
+    if (!(await lstat(path)).isDirectory()) continue;
     const entries = new Set(await readdir(path));
     const projectDir = [projectsDir, previousProjectsDir].find((dir) => entries.has(dir));
     sources.push({ path, entries, projectDir });
@@ -75,11 +78,12 @@ async function getSources(appData: string, current: Profile): Promise<Profile[]>
 async function getFolders(root: string): Promise<FolderCopy[]> {
   const out: FolderCopy[] = [];
   if (!(await exists(root))) return out;
+  await checkEntry(root, "directory");
   for (const entry of (await readdir(root, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
-    if (!entry.isDirectory()) continue;
+    if (!entry.isDirectory() || !isSafeProjectFolderName(entry.name)) continue;
     const source = join(root, entry.name);
     const manifestPath = join(source, "project.json");
-    if (!(await exists(manifestPath))) continue;
+    if (!(await exists(manifestPath)) || !(await lstat(manifestPath)).isFile()) continue;
     const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
     if (manifest?.version === 1 && typeof manifest.id === "string" && manifest.id && typeof manifest.name === "string") {
       out.push({ source, id: manifest.id, name: manifest.name, folderName: entry.name });
@@ -93,7 +97,7 @@ async function makePlan(current: Profile, sources: Profile[]): Promise<Plan> {
   const folders: FolderCopy[] = [];
   const state: StateCopy[] = [];
   const occupied = new Set(current.entries);
-  const stateFiles = ["proxy-app-config.json", "recent-proxy-requests.json", "import-source-registry.json", "import-interface-source.json", "active-proxy-takeover.json"];
+
   for (const profile of sources) {
     const rows = profile.projectDir ? await getFolders(join(profile.path, profile.projectDir)) : [];
     const folderIds = Object.fromEntries(rows.map((row) => [row.folderName, row.id]));
@@ -122,9 +126,14 @@ function availableName(base: string, reserved: Set<string>): string {
 }
 
 async function publishFolder(root: string, scratch: string, row: FolderCopy, names: Set<string>, displayNames: Set<string>): Promise<Folder> {
+  if (!isSafeProjectFolderName(row.folderName)) throw new Error("이전할 폴더 이름을 확인해 주세요.");
   const folderName = availableName(row.folderName, names);
   const name = availableName(row.name, displayNames);
-  await cp(row.source, scratch, { recursive: true, errorOnExist: true, force: false });
+  await checkEntry(row.source, "directory");
+  await cp(row.source, scratch, { recursive: true, errorOnExist: true, force: false, filter: async (path) => {
+    const entry = await lstat(path);
+    return entry.isFile() || entry.isDirectory();
+  } });
   const manifestPath = join(scratch, "project.json");
   const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
   if (manifest.id !== row.id) throw new Error(`이전할 더미 폴더의 ID가 변경되었습니다: ${row.folderName}`);
@@ -141,6 +150,7 @@ async function publishFolder(root: string, scratch: string, row: FolderCopy, nam
 async function publishState(current: string, scratch: string, item: StateCopy, byId: Map<string, Folder>): Promise<void> {
   const dest = join(current, item.file);
   if (await exists(dest)) return;
+  await checkEntry(item.source, "file");
   await copyFile(item.source, scratch, constants.COPYFILE_EXCL);
   const ids = item.folderIds;
   if (ids) {
@@ -185,8 +195,13 @@ async function publishState(current: string, scratch: string, item: StateCopy, b
 }
 
 async function writeAtomic(path: string, text: string): Promise<void> {
-  await writeFile(`${path}.tmp`, text);
-  await rename(`${path}.tmp`, path);
+  const temp = path + "." + randomUUID();
+  try {
+    await writeFile(temp, text, { flag: "wx", mode: 0o600 });
+    await rename(temp, path);
+  } finally {
+    await rm(temp, { force: true });
+  }
 }
 
 export async function migrateLegacyUserData(appData: string, currentPath: string, showStartup: () => void): Promise<void> {
@@ -199,7 +214,9 @@ export async function migrateLegacyUserData(appData: string, currentPath: string
   try {
     if (current.entries.has(completed)) return;
     await mkdir(work, { recursive: true });
+    await checkEntry(work, "directory");
     if (await exists(planPath)) {
+      await checkEntry(planPath, "file");
       savedPlan = JSON.parse(await readFile(planPath, "utf8")) as Plan;
     } else {
       // 실패한 실행에서도 앱은 열리며 빈 프로젝트 디렉터리를 만든다. 첫 실행 당시의 레이아웃으로 판단한다.
@@ -224,6 +241,23 @@ export async function migrateLegacyUserData(appData: string, currentPath: string
   }
 
   const plan = savedPlan ?? (await makePlan(current, sources));
+  const profiles = new Set([currentPath, ...["DataForge", "dataforge", "proxy"].map((name) => join(appData, name))]);
+  for (const row of plan.folders) {
+    const sourceRoot = dirname(row.source);
+    if (!isSafeProjectFolderName(row.folderName) || !profiles.has(dirname(sourceRoot)) ||
+        ![projectsDir, previousProjectsDir].includes(basename(sourceRoot)) || row.source !== join(sourceRoot, row.folderName)) {
+      throw new Error("이전 기록의 더미 폴더 위치를 확인할 수 없습니다.");
+    }
+    await checkEntry(dirname(sourceRoot), "directory");
+    await checkEntry(sourceRoot, "directory");
+  }
+  for (const item of plan.state) {
+    const profile = dirname(item.source);
+    if (!stateFiles.includes(item.file) || !profiles.has(profile) || item.source !== join(profile, item.file)) {
+      throw new Error("이전 기록의 설정 파일 위치를 확인할 수 없습니다.");
+    }
+    await checkEntry(profile, "directory");
+  }
   if (!savedPlan) await writeAtomic(planPath, JSON.stringify(plan));
   const cursorPath = join(work, "next");
   const next: number = (await exists(cursorPath)) ? JSON.parse(await readFile(cursorPath, "utf8")) : 0;

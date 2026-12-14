@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 
+import { rememberManagedUpstream } from "./proxy-port-takeover";
 import { readAppProxyConfigDisk } from "./project-fs";
 import { appendStderrTail, resetStderrTail, spawnExitDetailAndHint, type StderrTailRef } from "./spawn-exit-message";
 import { expandConfigPath, resolveUpstreamNodeExecutable, shouldVerifyNodeExecutableExists } from "./upstream-node-bin";
@@ -129,6 +130,9 @@ export async function applyUpstreamSpawnFromConfig(): Promise<void> {
   }
 
   upstreamChild = child;
+  child.once("spawn", () => {
+    if (child.pid) void rememberManagedUpstream(child.pid, upstreamPort).catch((error) => console.error("[upstream] 복구 정보 저장 실패", error));
+  });
 
   child.stdout?.on("data", (buf) => {
     const line = buf.toString().trim();

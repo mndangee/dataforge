@@ -1,7 +1,9 @@
-import http from "node:http";
+import type http from "node:http";
+import { classifyRequest, denyRequest, listenLocal, readRequestBody, type LocalListener } from "./local-http";
 import { request as httpRequest } from "node:http";
 import { promises as fs } from "node:fs";
 import { join } from "node:path";
+import { randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import { finished } from "node:stream";
 
@@ -18,7 +20,7 @@ import {
   readAppProxyConfigDisk,
 } from "./project-fs";
 
-let gatewayServer: http.Server | null = null;
+let gatewayServer: LocalListener | null = null;
 let gatewayListenPort: number | null = null;
 let gatewayLastError: string | undefined;
 
@@ -62,9 +64,13 @@ function queueRecentRequestHistoryWrite(): void {
   historyWriteQueue = historyWriteQueue
     .catch(() => undefined)
     .then(async () => {
-      const temporaryPath = `${filePath}.tmp`;
-      await fs.writeFile(temporaryPath, snapshot, "utf8");
-      await fs.rename(temporaryPath, filePath);
+      const temporaryPath = filePath + "." + randomUUID();
+      try {
+        await fs.writeFile(temporaryPath, snapshot, { flag: "wx", mode: 0o600 });
+        await fs.rename(temporaryPath, filePath);
+      } finally {
+        await fs.rm(temporaryPath, { force: true });
+      }
     })
     .catch((error: unknown) => {
       console.error("[recent-requests] failed to save request history:", error);
@@ -78,9 +84,13 @@ export async function initializeProxyRequestHistory(): Promise<void> {
     const parsed = JSON.parse(raw) as { version?: unknown; requests?: unknown };
     if (!Array.isArray(parsed.requests)) return;
     const valid = parsed.requests.filter(isProxyRequestRecord);
-    const restored = pruneRecentRequests(valid);
+    const sanitized = valid.map((row) => ({ ...row, path: URL.parse(row.path, "http://localhost")?.pathname ?? "/" }));
+    const restored = pruneRecentRequests(sanitized);
     recentRequests.splice(0, recentRequests.length, ...restored);
-    if (restored.length !== parsed.requests.length) queueRecentRequestHistoryWrite();
+    if (restored.length !== parsed.requests.length || valid.some((row, i) => row.path !== sanitized[i].path)) {
+      queueRecentRequestHistoryWrite();
+      await flushProxyRequestHistory();
+    }
   } catch (error) {
     const code = (error as NodeJS.ErrnoException)?.code;
     if (code !== "ENOENT") console.error("[recent-requests] failed to load request history:", error);
@@ -118,7 +128,7 @@ function trackRequest(req: http.IncomingMessage, res: http.ServerResponse): SetR
       id: `${timestamp.getTime()}-${requestSequence}`,
       timestamp: timestamp.toISOString(),
       method: "POST",
-      path: req.url ?? "/",
+      path: "/api",
       // 헤더를 보내기 전에 클라이언트가 연결을 닫으면 기록에만 499를 사용한다.
       statusCode: res.headersSent ? res.statusCode : 499,
       durationMs,
@@ -156,10 +166,7 @@ export async function stopInterceptGatewayServer(): Promise<void> {
   gatewayServer = null;
   gatewayListenPort = null;
   stopUpstreamSpawn();
-  if (!s) return;
-  await new Promise<void>((resolve) => {
-    s.close(() => resolve());
-  });
+  await s?.close();
 }
 
 type MockServerResponse = {
@@ -293,16 +300,12 @@ async function handleInterceptClient(
   upstreamPort: number,
   setOutcome: SetRequestOutcome,
 ): Promise<void> {
-  const body =
-    clientReq.method === "GET" || clientReq.method === "HEAD"
-      ? Buffer.alloc(0)
-      : await new Promise<Buffer>((resolve, reject) => {
-          const chunks: Buffer[] = [];
-          clientReq.on("data", (c) => chunks.push(Buffer.from(c)));
-          clientReq.on("end", () => resolve(Buffer.concat(chunks)));
-          clientReq.on("error", reject);
-        });
+  const access = classifyRequest(clientReq);
+  if (access === "denied" || (access === "linked" && !mockEnabled)) return denyRequest(clientReq, clientRes);
+  const body = await readRequestBody(clientReq, clientRes);
+  if (body === null) return;
   const mock = mockEnabled && shouldTryMock(clientReq) ? await fetchMockResponse(clientReq, body, mockPort) : null;
+  if (access === "linked" && (!mock || mock.statusCode === 404 || mock.statusCode === 403)) return denyRequest(clientReq, clientRes);
   const responseHeaders = { ...mock?.headers };
   let tranId = takeMockMetadata(responseHeaders, "tran-id");
   if (tranId === undefined && isPostApiRequest(clientReq)) {
@@ -397,7 +400,7 @@ export async function applyInterceptGatewayFromConfig(): Promise<void> {
   const mockPort = config.proxyServer.port;
   const mockEnabled = Boolean(config.proxyServer.enabled);
 
-  const server = http.createServer((req, res) => {
+  const serve: http.RequestListener = (req, res) => {
     const setOutcome = trackRequest(req, res);
     void handleInterceptClient(req, res, mockEnabled, mockPort, upstreamPort, setOutcome).catch((err: unknown) => {
       if (res.destroyed) return;
@@ -410,20 +413,10 @@ export async function applyInterceptGatewayFromConfig(): Promise<void> {
       res.writeHead(500, { "Content-Type": "text/plain; charset=utf-8" });
       res.end("gateway request failed");
     });
-  });
+  };
 
-  await new Promise<void>((resolve, reject) => {
-    const onErr = (err: Error): void => {
-      server.off("error", onErr);
-      reject(err);
-    };
-    server.once("error", onErr);
-    server.listen({ port: clientPort, host: "::", ipv6Only: false }, () => {
-      server.off("error", onErr);
-      resolve();
-    });
-  })
-    .then(() => {
+  await listenLocal(clientPort, serve)
+    .then((server) => {
       gatewayServer = server;
       gatewayListenPort = clientPort;
       void applyUpstreamSpawnFromConfig();
@@ -434,7 +427,6 @@ export async function applyInterceptGatewayFromConfig(): Promise<void> {
       } else {
         gatewayLastError = err?.message ?? String(err);
       }
-      server.close();
     });
 }
 

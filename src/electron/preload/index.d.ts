@@ -101,8 +101,8 @@ export interface ProjectFsApi {
   detectServerCommand: (workdir: string) => Promise<
     { ok: true; command: string; script: string; packageManager: string } | { ok: false; error: string }
   >;
-  prepareProxyTakeover: (payload: { clientPort: number; upstreamPort: number; workdir: string; command: string; confirmed?: boolean }) => Promise<
-    { ok: true; stopped: number[] } | { ok: false; error: string; port?: number; detail?: string }
+  prepareProxyTakeover: (payload: { clientPort: number; upstreamPort: number; workdir: string; command: string; token?: string }) => Promise<
+    { ok: true; stopped: number[] } | { ok: false; error: string; port?: number; detail?: string; token?: string }
   >;
   restoreProxyTakeover: (payload: { clientPort: number; workdir: string; command: string }) => Promise<
     { ok: true } | { ok: false; error: string }

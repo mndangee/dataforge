@@ -423,7 +423,7 @@ interface ProjectsDiskApi {
   getAppProxyConfig: () => Promise<unknown>;
   pickServerDirectory: () => Promise<unknown>;
   detectServerCommand: (workdir: string) => Promise<unknown>;
-  prepareProxyTakeover: (payload: { clientPort: number; upstreamPort: number; workdir: string; command: string; confirmed?: boolean }) => Promise<unknown>;
+  prepareProxyTakeover: (payload: { clientPort: number; upstreamPort: number; workdir: string; command: string; token?: string }) => Promise<unknown>;
   restoreProxyTakeover: (payload: { clientPort: number; workdir: string; command: string }) => Promise<unknown>;
   restoreActiveProxyTakeover: () => Promise<unknown>;
   getStartupRecoveryNotice: () => Promise<unknown>;
@@ -1711,13 +1711,13 @@ export async function prepareProxyTakeover(
   upstreamPort: number,
   workdir: string,
   command: string,
-  confirmed = false,
-): Promise<{ ok: true; stopped: number[] } | { ok: false; error: string; port?: number; detail?: string }> {
+  token?: string,
+): Promise<{ ok: true; stopped: number[] } | { ok: false; error: string; port?: number; detail?: string; token?: string }> {
   const disk = getProjectsApi();
   if (!disk) return { ok: false, error: "desktop-only" };
-  return await disk.prepareProxyTakeover({ clientPort, upstreamPort, workdir, command, confirmed }) as
+  return await disk.prepareProxyTakeover({ clientPort, upstreamPort, workdir, command, token }) as
     | { ok: true; stopped: number[] }
-    | { ok: false; error: string; port?: number; detail?: string };
+    | { ok: false; error: string; port?: number; detail?: string; token?: string };
 }
 
 export async function restoreActiveProxyTakeover(): Promise<

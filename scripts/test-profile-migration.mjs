@@ -50,7 +50,7 @@ async function populate(dir, scenario) {
           id: "request",
           timestamp: new Date().toISOString(),
           method: "POST",
-          path: "/api",
+          path: "/api?view=sample",
           result: "upstream",
           durationMs: 1,
           statusCode: 200,
@@ -128,6 +128,8 @@ async function check(contents, dir, phase) {
       (await call("getRecentProxyRequests"))[0].candidateFolders.map((p) => p.folderName),
       ["shared-2", "shared"],
     );
+    assert.equal((await call("getRecentProxyRequests"))[0].path, "/api");
+    assert.equal(JSON.parse(await readFile(join(dir, "DummyBridge", "recent-proxy-requests.json"))).requests[0].path, "/api");
     assert.equal(JSON.parse(await readFile(join(dir, "DataForge", oldRoot, "shared", "project.json"))).folderName, "shared");
     for (const project of projects) assert.ok((await call("deleteFolder", project.folderName)).ok);
     // 디스크에서 모두 지운 뒤 브라우저의 옛 목록까지 남은 상황.

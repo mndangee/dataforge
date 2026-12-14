@@ -7,6 +7,8 @@ import { promises as fs } from "fs";
 import { tmpdir } from "os";
 import { basename, dirname, join, relative, sep } from "path";
 
+import { checkEntry, checkProjectLayout, copyImportTree, importJournal, isSafeProjectFolderName, parseImportJournal, type ApiImportJournal } from "./project-paths";
+import { handle } from "./trusted-ipc";
 import { app, BrowserWindow, dialog, ipcMain } from "electron";
 
 import type { AppProxyConfig, AppProxyInterceptGatewayConfig, LinkedClientEntry, MockProfileType } from "@/types";
@@ -202,6 +204,7 @@ async function listDiskProjects(): Promise<ProjectManifest[]> {
 
 async function ensureProjectsRoot(): Promise<void> {
   await fs.mkdir(getProjectsRoot(), { recursive: true });
+  await checkEntry(getProjectsRoot(), "directory");
 }
 
 async function uniqueFolderName(base: string, slug: string): Promise<string> {
@@ -210,28 +213,22 @@ async function uniqueFolderName(base: string, slug: string): Promise<string> {
   let n = 2;
   for (;;) {
     try {
-      await fs.access(join(base, attempt));
+      await fs.lstat(join(base, attempt));
       attempt = `${name}-${n++}`;
-    } catch {
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       return attempt;
     }
   }
 }
 
-/** IPC로 받은 폴더명에 경로 분리자·탈출 방지 */
-function isSafeProjectFolderName(name: string): boolean {
-  if (!name || name.length > 200) return false;
-  if (name.includes("..") || name.includes("/") || name.includes("\\")) return false;
-  return true;
-}
-
 async function findProjectDirWithManifest(root: string): Promise<string | null> {
-  if (await readManifest(root)) return root;
+  if (await readProjectManifestFile(root).catch(() => null)) return root;
   const entries = await fs.readdir(root, { withFileTypes: true });
   for (const ent of entries) {
     if (!ent.isDirectory()) continue;
     const sub = join(root, ent.name);
-    if (await readManifest(sub)) return sub;
+    if (await readProjectManifestFile(sub).catch(() => null)) return sub;
   }
   return null;
 }
@@ -278,6 +275,7 @@ export async function readManifest(projectRoot: string): Promise<ProjectManifest
 }
 
 async function readProjectManifestFile(projectRoot: string): Promise<ProjectManifest | null> {
+  await checkEntry(join(projectRoot, "project.json"), "file");
   const raw = await fs.readFile(join(projectRoot, "project.json"), "utf-8");
   return manifestFromJsonFilePayload(JSON.parse(raw));
 }
@@ -1027,39 +1025,45 @@ async function writeApiResponsesStore(projectRoot: string, byApiName: Record<str
   mockDataRevision += 1;
 }
 
-const API_IMPORT_TRANSACTION_FILE = ".dataforge-api-import.json";
 const activeApiImportTransactions = new Set<string>();
-
-type ApiImportTransactionMarker = {
-  directory: string;
-  files: Array<{ relativePath: string; backupName: string; existed: boolean }>;
-};
+const pendingRecovery = new Map<string, Promise<void>>();
 
 async function recoverInterruptedApiImport(projectRoot: string): Promise<void> {
+  // Validate old managed folders as well as freshly imported ones before any reads or writes.
+  await checkProjectLayout(getProjectsRoot(), projectRoot);
   if (activeApiImportTransactions.has(projectRoot)) return;
-  const markerPath = join(projectRoot, API_IMPORT_TRANSACTION_FILE);
-  let marker: ApiImportTransactionMarker;
+  let recovery = pendingRecovery.get(projectRoot);
+  if (!recovery) {
+    recovery = recoverJournal(projectRoot).finally(() => pendingRecovery.delete(projectRoot));
+    pendingRecovery.set(projectRoot, recovery);
+  }
+  await recovery;
+}
+
+async function recoverJournal(projectRoot: string): Promise<void> {
+  const markerPath = join(projectRoot, importJournal);
   try {
-    marker = JSON.parse(await fs.readFile(markerPath, "utf-8")) as ApiImportTransactionMarker;
-  } catch {
-    return;
+    await checkEntry(markerPath, "file");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw error;
   }
-  if (!marker.directory || !Array.isArray(marker.files)) {
-    await fs.rm(markerPath, { force: true }).catch(() => {});
-    return;
-  }
+  const marker = parseImportJournal(JSON.parse(await fs.readFile(markerPath, "utf-8")));
+  if (!marker) throw new Error("가져오기 복구 기록을 확인할 수 없습니다.");
   const transactionDir = join(projectRoot, marker.directory);
+  await checkEntry(transactionDir, "directory");
+  await Promise.all(marker.files.filter((file) => file.existed).map((file) => checkEntry(join(transactionDir, file.backupName), "file")));
   for (const file of marker.files) {
     const target = join(projectRoot, file.relativePath);
     if (file.existed) {
       await fs.mkdir(dirname(target), { recursive: true });
       await fs.copyFile(join(transactionDir, file.backupName), target);
     } else {
-      await fs.rm(target, { force: true }).catch(() => {});
+      await fs.rm(target, { force: true });
     }
   }
-  await fs.rm(markerPath, { force: true }).catch(() => {});
-  await fs.rm(transactionDir, { recursive: true, force: true }).catch(() => {});
+  await fs.rm(markerPath);
+  await fs.rm(transactionDir, { recursive: true, force: true });
 }
 
 async function commitApiImportTransaction(
@@ -1072,7 +1076,7 @@ async function commitApiImportTransaction(
   await fs.mkdir(join(projectRoot, "apis"), { recursive: true });
   const directory = `.dataforge-api-import-${randomUUID()}`;
   const transactionDir = join(projectRoot, directory);
-  await fs.mkdir(transactionDir, { recursive: true });
+  await fs.mkdir(transactionDir, { mode: 0o700 });
   const payloads = [
     { relativePath: join("apis", "index.json"), backupName: "index.backup.json", nextName: "index.next.json", content: serializeApisIndex(items) },
     {
@@ -1083,7 +1087,7 @@ async function commitApiImportTransaction(
     },
     { relativePath: "project.json", backupName: "project.backup.json", nextName: "project.next.json", content: JSON.stringify(manifest, null, 2) },
   ];
-  const marker: ApiImportTransactionMarker = { directory, files: [] };
+  const marker: ApiImportJournal = { directory, files: [] };
   activeApiImportTransactions.add(projectRoot);
   try {
     for (const payload of payloads) {
@@ -1091,19 +1095,20 @@ async function commitApiImportTransaction(
       let existed = true;
       try {
         await fs.copyFile(target, join(transactionDir, payload.backupName));
-      } catch {
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
         existed = false;
       }
       await fs.writeFile(join(transactionDir, payload.nextName), payload.content, "utf-8");
       marker.files.push({ relativePath: payload.relativePath, backupName: payload.backupName, existed });
     }
-    await fs.writeFile(join(projectRoot, API_IMPORT_TRANSACTION_FILE), JSON.stringify(marker, null, 2), "utf-8");
+    await writeJsonAtomically(join(projectRoot, importJournal), marker);
     for (const payload of payloads) {
       const target = join(projectRoot, payload.relativePath);
       await fs.rm(target, { force: true });
       await fs.rename(join(transactionDir, payload.nextName), target);
     }
-    await fs.rm(join(projectRoot, API_IMPORT_TRANSACTION_FILE), { force: true });
+    await fs.rm(join(projectRoot, importJournal), { force: true });
     await fs.rm(transactionDir, { recursive: true, force: true }).catch(() => {});
     activeApiImportTransactions.delete(projectRoot);
     responseFiles.delete(projectRoot);
@@ -1400,7 +1405,8 @@ async function expandMetadataSearchDirs(chain: string[]): Promise<string[]> {
     }
     const core = join(d, "common", "core");
     try {
-      const st = await fs.stat(core);
+      await checkEntry(join(d, "common"), "directory");
+      const st = await fs.lstat(core);
       if (st.isDirectory() && !seen.has(core)) {
         seen.add(core);
         out.push(core);
@@ -1452,7 +1458,10 @@ async function collectApiMetadataEntriesFromDirs(dirs: string[]): Promise<ApiMet
     for (const name of files) {
       let text: string;
       try {
-        text = await fs.readFile(join(dir, name), "utf-8");
+        const path = join(dir, name);
+        const file = await fs.lstat(path);
+        if (!file.isFile() || file.size > MAX_IMPORT_JSON_BYTES) continue;
+        text = await fs.readFile(path, "utf-8");
       } catch {
         continue;
       }
@@ -1488,6 +1497,10 @@ function pickInterfaceForFileStem(entries: ApiMetadataEntry[], fallbackApiKey: s
   return entries[0];
 }
 
+function isValidApiKey(value: string): boolean {
+  return Boolean(value) && value.length <= 200 && !value.includes("..") && !/[\\\\/]/.test(value);
+}
+
 /**
  * 1) 본문에 interfaces 패턴
  * 2) metadataLookup: 상위 폴더 등에서 모은 tranId → { key, desc } (파일명 stem이 tranId일 때)
@@ -1505,7 +1518,7 @@ function inferImportedJsonApiMeta(
     const name = bodyPick.key.trim();
     const tran = bodyPick.tranId.trim() || fallbackApiKey.trim();
     const desc = bodyPick.desc.trim() || fallbackDescription;
-    if (name && isSafeProjectFolderName(name)) {
+    if (name && isValidApiKey(name)) {
       return { apiKey: name, tran, description: desc, metadataMatched: true };
     }
   }
@@ -1515,7 +1528,7 @@ function inferImportedJsonApiMeta(
       const name = metadata.key.trim();
       const tran = metadata.tranId.trim() || fallbackApiKey.trim();
       const desc = metadata.desc.trim() || fallbackDescription;
-      if (name && isSafeProjectFolderName(name)) {
+      if (name && isValidApiKey(name)) {
         return { apiKey: name, tran, description: desc, metadataMatched: true };
       }
     }
@@ -1642,7 +1655,7 @@ async function importApisFromJsonPaths(
       continue;
     }
     const stemFromFile = fileLabel.replace(/\.json$/i, "").trim();
-    if (!stemFromFile || !isSafeProjectFolderName(stemFromFile)) {
+    if (!stemFromFile || !isValidApiKey(stemFromFile)) {
       errors.push(`${fileLabel}: API 이름으로 사용할 수 없습니다.`);
       fileResults.push({ fileName: fileLabel, status: "failed", reason: "API 이름으로 사용할 수 없습니다." });
       continue;
@@ -1664,7 +1677,7 @@ async function importApisFromJsonPaths(
     const metadataLookup = await metadataLookupNearJsonFile(fp);
     const meta = inferImportedJsonApiMeta(raw, stemFromFile, `JSON 가져오기: ${fileLabel}`, metadataLookup);
     const apiKey = meta.apiKey;
-    if (!apiKey || !isSafeProjectFolderName(apiKey)) {
+    if (!apiKey || !isValidApiKey(apiKey)) {
       errors.push(`${fileLabel}: API 이름으로 사용할 수 없습니다.`);
       fileResults.push({ fileName: fileLabel, status: "failed", reason: "API 이름으로 사용할 수 없습니다." });
       continue;
@@ -1848,7 +1861,7 @@ async function importLooseJsonFolderAsProject(
 
   for (const { folderName: subFolder, fileNames } of nestedPlan) {
     const folderStem = subFolder.trim();
-    if (!folderStem || !isSafeProjectFolderName(folderStem)) continue;
+    if (!folderStem || !isValidApiKey(folderStem)) continue;
 
     const responses: ApiResponseRowDisk[] = [];
     const sourcePaths: string[] = [];
@@ -1999,7 +2012,7 @@ async function importLooseJsonFolderAsProject(
 
   for (const { fileName, absolutePath: absRoot, displayPath } of serverDumpFiles ? [] : rootFiles) {
     const stemFromFile = fileName.replace(/\.json$/i, "").trim();
-    if (!stemFromFile || !isSafeProjectFolderName(stemFromFile)) {
+    if (!stemFromFile || !isValidApiKey(stemFromFile)) {
       skippedFileCount += 1;
       fileResults.push({ fileName: displayPath, status: "skipped", reason: "API 이름으로 사용할 수 없는 파일명입니다." });
       continue;
@@ -2282,7 +2295,7 @@ async function rememberImportInterfaceFile(path: string): Promise<void> {
 
 /** 원본 주변 → 이전 선택 파일 → 최초 1회 선택 순으로 API 메타데이터 위치를 결정한다. */
 async function resolveImportInterfaceSearchRoots(picked: string): Promise<string[]> {
-  const stat = await fs.stat(picked);
+  const stat = await fs.lstat(picked);
   const originalRoot = stat.isDirectory() ? picked : dirname(picked);
   const nearbyDirs = await expandMetadataSearchDirs(ancestorDirsScanOrderForInterfaces(originalRoot, 5));
   if ((await collectApiMetadataEntriesFromDirs(nearbyDirs)).length > 0) return [originalRoot];
@@ -2337,7 +2350,7 @@ async function analyzeImportDirectory(
 ): Promise<Omit<ImportAnalysis, "sessionId"> | { error: string; validationIssues?: string[] }> {
   const manifestDir = groupFiles ? null : await findProjectDirWithManifest(sourceDir);
   if (manifestDir) {
-    const manifest = await readManifest(manifestDir);
+    const manifest = await readProjectManifestFile(manifestDir);
     if (!manifest) return { error: "invalid-manifest" };
     const apis = await readApisIndex(manifestDir);
     const store = await readApiResponsesStore(manifestDir);
@@ -2477,19 +2490,19 @@ async function analyzeImportDirectory(
 async function prepareImportPlan(picked: string, interfaceSearchRoots: string[]): Promise<ImportPlan | { error: string; validationIssues?: string[] }> {
   const snapshotRoot = join(tmpdir(), `df-import-plan-${randomUUID()}`);
   try {
-    await fs.mkdir(snapshotRoot, { recursive: true });
+    await fs.mkdir(snapshotRoot, { mode: 0o700 });
 
     let sourcePath: string;
     let projectNameOverride: string | undefined;
-    const stat = await fs.stat(picked);
+    const stat = await fs.lstat(picked);
     if (stat.isDirectory()) {
       sourcePath = join(snapshotRoot, "source");
-      await fs.cp(picked, sourcePath, { recursive: true });
+      await copyImportTree(picked, sourcePath);
       projectNameOverride = basename(picked).trim() || undefined;
     } else if (stat.isFile() && picked.toLowerCase().endsWith(".json")) {
       if (basename(picked).toLowerCase() === "project.json") {
         sourcePath = join(snapshotRoot, "source");
-        await fs.cp(dirname(picked), sourcePath, { recursive: true });
+        await copyImportTree(dirname(picked), sourcePath);
       } else {
         sourcePath = join(snapshotRoot, "source");
         await fs.mkdir(sourcePath, { recursive: true });
@@ -2634,9 +2647,9 @@ export function registerProjectFsIpc(): void {
   ipcMain.removeHandler("project-fs:restoreActiveProxyTakeover");
   ipcMain.removeHandler("project-fs:setLinkedClients");
 
-  ipcMain.handle("project-fs:getAppProxyConfig", async (): Promise<AppProxyConfig> => readAppProxyConfigDisk());
+  handle("project-fs:getAppProxyConfig", async (): Promise<AppProxyConfig> => readAppProxyConfigDisk());
 
-  ipcMain.handle("project-fs:pickServerDirectory", async (event) => {
+  handle("project-fs:pickServerDirectory", async (event) => {
     const parentWindow = BrowserWindow.fromWebContents(event.sender);
     const options = { title: "실제 서버 코드 폴더 선택", properties: ["openDirectory"] as Array<"openDirectory"> };
     const result = parentWindow
@@ -2645,7 +2658,7 @@ export function registerProjectFsIpc(): void {
     return result.canceled || !result.filePaths[0] ? { ok: false as const, error: "cancelled" } : { ok: true as const, path: result.filePaths[0] };
   });
 
-  ipcMain.handle("project-fs:pickInterfaceDefinition", async (_event, payload: unknown) => {
+  handle("project-fs:pickInterfaceDefinition", async (_event, payload: unknown) => {
     const value = payload && typeof payload === "object" ? payload as { folderName?: unknown; forcePick?: unknown } : {};
     const folderName = typeof value.folderName === "string" ? value.folderName.trim() : "";
     if (!folderName || !isSafeProjectFolderName(folderName)) return { ok: false as const, error: "invalid-folder" };
@@ -2685,7 +2698,7 @@ export function registerProjectFsIpc(): void {
     return { ok: true as const, paths: valid, remembered: false as const };
   });
 
-  ipcMain.handle("project-fs:clearApiMetadataSources", async (_event, folderNameRaw: unknown) => {
+  handle("project-fs:clearApiMetadataSources", async (_event, folderNameRaw: unknown) => {
     const folderName = typeof folderNameRaw === "string" ? folderNameRaw.trim() : "";
     if (!folderName || !isSafeProjectFolderName(folderName)) return { ok: false as const, error: "invalid-folder" };
     const projectRoot = join(getProjectsRoot(), folderName);
@@ -2702,27 +2715,27 @@ export function registerProjectFsIpc(): void {
     return { ok: true as const, cleared: true as const };
   });
 
-  ipcMain.handle("project-fs:detectServerCommand", async (_e, rawWorkdir: unknown) => {
+  handle("project-fs:detectServerCommand", async (_e, rawWorkdir: unknown) => {
     const workdir = typeof rawWorkdir === "string" ? rawWorkdir.trim() : "";
     if (!workdir) return { ok: false as const, error: "invalid-directory" };
     return detectServerCommandInDirectory(workdir);
   });
 
-  ipcMain.handle("project-fs:prepareProxyTakeover", async (_e, payload: unknown) => {
+  handle("project-fs:prepareProxyTakeover", async (_e, payload: unknown) => {
     const value = payload && typeof payload === "object"
-      ? payload as { clientPort?: unknown; upstreamPort?: unknown; workdir?: unknown; command?: unknown; confirmed?: unknown }
+      ? payload as { clientPort?: unknown; upstreamPort?: unknown; workdir?: unknown; command?: unknown; token?: unknown }
       : {};
     const clientPort = typeof value.clientPort === "number" ? Math.floor(value.clientPort) : 0;
     const upstreamPort = typeof value.upstreamPort === "number" ? Math.floor(value.upstreamPort) : 0;
     const workdir = typeof value.workdir === "string" ? value.workdir.trim() : "";
     const command = typeof value.command === "string" ? value.command.trim() : "";
-    const confirmed = value.confirmed === true;
-    if (clientPort < 1 || clientPort > 65535 || upstreamPort < 1 || upstreamPort > 65535 || !workdir || !command) return { ok: false as const, error: "invalid-input" };
+    const token = typeof value.token === "string" ? value.token : undefined;
+    if (!Number.isInteger(clientPort) || !Number.isInteger(upstreamPort) || clientPort === upstreamPort || clientPort < 1 || clientPort > 65535 || upstreamPort < 1 || upstreamPort > 65535 || !workdir || !command) return { ok: false as const, error: "invalid-input" };
     const { prepareProxyPortTakeover } = await import("./proxy-port-takeover");
-    return prepareProxyPortTakeover(clientPort, upstreamPort, workdir, command, confirmed);
+    return prepareProxyPortTakeover(clientPort, upstreamPort, workdir, command, token);
   });
 
-  ipcMain.handle("project-fs:restoreProxyTakeover", async (_e, payload: unknown) => {
+  handle("project-fs:restoreProxyTakeover", async (_e, payload: unknown) => {
     const value = payload && typeof payload === "object"
       ? payload as { clientPort?: unknown; workdir?: unknown; command?: unknown }
       : {};
@@ -2734,12 +2747,12 @@ export function registerProjectFsIpc(): void {
     return restoreServerAfterFailedTakeover(clientPort, workdir, command);
   });
 
-  ipcMain.handle("project-fs:restoreActiveProxyTakeover", async () => {
+  handle("project-fs:restoreActiveProxyTakeover", async () => {
     const { restoreActiveProxyTakeover } = await import("./proxy-port-takeover");
     return restoreActiveProxyTakeover();
   });
 
-  ipcMain.handle("project-fs:setAppProxyConfig", async (_e, partial: unknown): Promise<
+  handle("project-fs:setAppProxyConfig", async (_e, partial: unknown): Promise<
     | { ok: true; config: AppProxyConfig }
     | { ok: false; error: string }
   > => {
@@ -2755,7 +2768,7 @@ export function registerProjectFsIpc(): void {
     }
   });
 
-  ipcMain.handle("project-fs:resetProxySettings", async (): Promise<
+  handle("project-fs:resetProxySettings", async (): Promise<
     | { ok: true; config: AppProxyConfig; restored: boolean }
     | { ok: false; error: string }
   > => {
@@ -2796,7 +2809,7 @@ export function registerProjectFsIpc(): void {
     }
   });
 
-  ipcMain.handle("project-fs:resetAllUserData", async (): Promise<
+  handle("project-fs:resetAllUserData", async (): Promise<
     | { ok: true; restored: boolean }
     | { ok: false; error: string }
   > => {
@@ -2839,7 +2852,7 @@ export function registerProjectFsIpc(): void {
     }
   });
 
-  ipcMain.handle(
+  handle(
     "project-fs:setLinkedClients",
     async (_e, payload: unknown): Promise<{ ok: true } | { ok: false; error: string }> => {
       const p = payload != null && typeof payload === "object" ? (payload as { folderName?: unknown; linkedClients?: unknown }) : {};
@@ -2861,7 +2874,7 @@ export function registerProjectFsIpc(): void {
     },
   );
 
-  ipcMain.handle("project-fs:list", async (): Promise<ProjectManifest[]> => {
+  handle("project-fs:list", async (): Promise<ProjectManifest[]> => {
     await ensureProjectsRoot();
     const root = getProjectsRoot();
     const entries = await fs.readdir(root, { withFileTypes: true });
@@ -2879,7 +2892,7 @@ export function registerProjectFsIpc(): void {
     return projects;
   });
 
-  ipcMain.handle("project-fs:create", async (_e, payload: unknown) => {
+  handle("project-fs:create", async (_e, payload: unknown) => {
     const p = payload != null && typeof payload === "object" ? (payload as { name?: unknown; description?: unknown; isFavorite?: unknown }) : {};
     await ensureProjectsRoot();
     const root = getProjectsRoot();
@@ -2909,19 +2922,13 @@ export function registerProjectFsIpc(): void {
     await fs.writeFile(join(projectRoot, "project.json"), JSON.stringify(manifest, null, 2), "utf-8");
     await fs.writeFile(join(projectRoot, "apis", "index.json"), JSON.stringify([], null, 2), "utf-8");
 
-    try {
-      await mergeAppProxyConfigDisk({ proxyServer: { enabled: true } });
-      const { applyMockProxyFromConfig } = await import("./mock-proxy-server");
-      void applyMockProxyFromConfig();
-    } catch {
-      /* 모의 서버 설정 실패는 프로젝트 생성 성공과 분리 */
-    }
-
+    mockDataRevision += 1;
     return { ok: true as const, project: manifest };
   });
 
-  ipcMain.handle("project-fs:updateFavorite", async (_e, payload: { folderName: string; isFavorite: boolean }) => {
+  handle("project-fs:updateFavorite", async (_e, payload: { folderName: string; isFavorite: boolean }) => {
     const root = getProjectsRoot();
+    if (!isSafeProjectFolderName(payload?.folderName)) return { ok: false as const, error: "invalid-folder" };
     const projectRoot = join(root, payload.folderName);
     const cur = await readManifest(projectRoot);
     if (!cur) return { ok: false as const, error: "not-found" };
@@ -2935,8 +2942,9 @@ export function registerProjectFsIpc(): void {
     return { ok: true as const };
   });
 
-  ipcMain.handle("project-fs:export", async (_e, folderName: string) => {
+  handle("project-fs:export", async (_e, folderName: string) => {
     const root = getProjectsRoot();
+    if (!isSafeProjectFolderName(folderName)) return { ok: false as const, error: "invalid-folder" };
     const src = join(root, folderName);
     const cur = await readManifest(src);
     if (!cur) return { ok: false as const, error: "not-found" };
@@ -2955,7 +2963,7 @@ export function registerProjectFsIpc(): void {
       /* unique */
     }
 
-    await fs.cp(src, dest, { recursive: true });
+    await copyImportTree(src, dest);
     return { ok: true as const, path: dest };
   });
 
@@ -3006,7 +3014,7 @@ export function registerProjectFsIpc(): void {
       return { ok: false as const, error: "invalid-manifest" };
     }
 
-    const incoming = await readManifest(srcDir);
+    const incoming = await readProjectManifestFile(srcDir).catch(() => null);
     if (!incoming) {
       try {
         const st = await fs.stat(srcDir);
@@ -3049,11 +3057,13 @@ export function registerProjectFsIpc(): void {
 
     const folderName = await uniqueFolderName(root, slugify(incoming.folderName || incoming.name));
     const dest = join(root, folderName);
-    await fs.cp(srcDir, dest, { recursive: true });
+    await copyImportTree(srcDir, dest);
 
     const now = new Date().toISOString();
     const imported: ProjectManifest = {
       ...incoming,
+      apiMetadataSources: undefined,
+      linkedClients: undefined,
       id: randomUUID(),
       name: importedName,
       folderName,
@@ -3067,7 +3077,7 @@ export function registerProjectFsIpc(): void {
     return { ok: true as const, project: imported };
   };
 
-  ipcMain.handle("project-fs:analyzeImport", async (event) => {
+  handle("project-fs:analyzeImport", async (event) => {
     const reportProgress = (percent: number, label: string): void => {
       if (!event.sender.isDestroyed()) event.sender.send("project-fs:importProgress", { percent, label });
     };
@@ -3095,7 +3105,7 @@ export function registerProjectFsIpc(): void {
     return { ok: true as const, analysis: { sessionId, ...plan.analysis } satisfies ImportAnalysis };
   });
 
-  ipcMain.handle("project-fs:executeImport", async (event, sessionId: unknown) => {
+  handle("project-fs:executeImport", async (event, sessionId: unknown) => {
     const reportProgress = (percent: number, label: string): void => {
       if (!event.sender.isDestroyed()) event.sender.send("project-fs:importProgress", { percent, label });
     };
@@ -3123,7 +3133,7 @@ export function registerProjectFsIpc(): void {
     }
   });
 
-  ipcMain.handle("project-fs:cancelImport", async (_e, sessionId: unknown) => {
+  handle("project-fs:cancelImport", async (_e, sessionId: unknown) => {
     const id = typeof sessionId === "string" ? sessionId.trim() : "";
     const session = id ? pendingImportSessions.get(id) : undefined;
     if (id) pendingImportSessions.delete(id);
@@ -3132,14 +3142,21 @@ export function registerProjectFsIpc(): void {
   });
 
   /** 기존 UI 호환: 분석 확인 단계가 연결되기 전까지 선택 후 즉시 가져오기 */
-  ipcMain.handle("project-fs:import", async () => {
+  handle("project-fs:import", async () => {
     const picked = await pickImportSourcePath();
     if (!picked) return { ok: false as const, error: "cancelled" };
-    return importPickedSource(picked);
+    const roots = await resolveImportInterfaceSearchRoots(picked);
+    const plan = await prepareImportPlan(picked, roots);
+    if ("error" in plan) return { ok: false as const, ...plan };
+    try {
+      return await importPickedSource(plan.sourcePath, roots, plan.analysis.projectName);
+    } finally {
+      await fs.rm(plan.snapshotRoot, { recursive: true, force: true });
+    }
   });
 
   let browserFolderMigration: ReturnType<typeof migrateBrowserFoldersOnce> | undefined;
-  ipcMain.handle("project-fs:migrateFromLegacy", (_event, legacy: LegacyRow[]) => {
+  handle("project-fs:migrateFromLegacy", (_event, legacy: LegacyRow[]) => {
     if (!Array.isArray(legacy)) return { ok: false, error: "invalid-folder-list" };
     browserFolderMigration ??= migrateBrowserFoldersOnce(app.getPath("userData"), (progress) => copyBrowserFolders(legacy, progress)).finally(() => {
       browserFolderMigration = undefined;
@@ -3147,9 +3164,9 @@ export function registerProjectFsIpc(): void {
     return browserFolderMigration;
   });
 
-  ipcMain.handle("project-fs:getRootPath", async () => getProjectsRoot());
+  handle("project-fs:getRootPath", async () => getProjectsRoot());
 
-  ipcMain.handle("project-fs:listApis", async (_e, folderName: unknown) => {
+  handle("project-fs:listApis", async (_e, folderName: unknown) => {
     const name = typeof folderName === "string" ? folderName.trim() : "";
     if (!name || !isSafeProjectFolderName(name)) return [];
     const root = getProjectsRoot();
@@ -3159,7 +3176,7 @@ export function registerProjectFsIpc(): void {
     return readApisIndex(projectRoot);
   });
 
-  ipcMain.handle("project-fs:addApi", async (_e, folderName: unknown, payload: unknown) => {
+  handle("project-fs:addApi", async (_e, folderName: unknown, payload: unknown) => {
     const fname = typeof folderName === "string" ? folderName.trim() : "";
     if (!fname || !isSafeProjectFolderName(fname)) return { ok: false as const, error: "invalid-folder" };
 
@@ -3209,7 +3226,7 @@ export function registerProjectFsIpc(): void {
     return { ok: true as const, api: entry };
   });
 
-  ipcMain.handle("project-fs:updateApi", async (_e, folderName: unknown, apiId: unknown, payload: unknown) => {
+  handle("project-fs:updateApi", async (_e, folderName: unknown, apiId: unknown, payload: unknown) => {
     const fname = typeof folderName === "string" ? folderName.trim() : "";
     if (!fname || !isSafeProjectFolderName(fname)) return { ok: false as const, error: "invalid-folder" };
 
@@ -3280,7 +3297,7 @@ export function registerProjectFsIpc(): void {
     return { ok: true as const, api: entry };
   });
 
-  ipcMain.handle(
+  handle(
     "project-fs:syncApisFromMetadataFile",
     async (
       _e,
@@ -3381,7 +3398,7 @@ export function registerProjectFsIpc(): void {
     },
   );
 
-  ipcMain.handle("project-fs:deleteApi", async (_e, folderName: unknown, apiId: unknown) => {
+  handle("project-fs:deleteApi", async (_e, folderName: unknown, apiId: unknown) => {
     const fname = typeof folderName === "string" ? folderName.trim() : "";
     if (!fname || !isSafeProjectFolderName(fname)) return { ok: false as const, error: "invalid-folder" };
 
@@ -3405,7 +3422,7 @@ export function registerProjectFsIpc(): void {
     return { ok: true as const };
   });
 
-  ipcMain.handle("project-fs:getResponsesStore", async (_e, folderName: unknown) => {
+  handle("project-fs:getResponsesStore", async (_e, folderName: unknown) => {
     const fname = typeof folderName === "string" ? folderName.trim() : "";
     if (!fname || !isSafeProjectFolderName(fname)) {
       return { version: API_RESPONSES_STORE_VERSION, byApiName: {} };
@@ -3418,7 +3435,7 @@ export function registerProjectFsIpc(): void {
     return readResponsesStoreFromDisk(await describeResponseStore(projectRoot));
   });
 
-  ipcMain.handle("project-fs:upsertApiResponse", async (_e, folderName: unknown, apiName: unknown, payload: unknown, target: unknown) => {
+  handle("project-fs:upsertApiResponse", async (_e, folderName: unknown, apiName: unknown, payload: unknown, target: unknown) => {
     const fname = typeof folderName === "string" ? folderName.trim() : "";
     if (!fname || !isSafeProjectFolderName(fname)) return { ok: false as const, error: "invalid-folder" };
 
@@ -3511,7 +3528,7 @@ export function registerProjectFsIpc(): void {
     return { ok: true as const, value: outValue };
   });
 
-  ipcMain.handle("project-fs:deleteApiResponse", async (_e, folderName: unknown, apiName: unknown, responseValue: unknown, target: unknown) => {
+  handle("project-fs:deleteApiResponse", async (_e, folderName: unknown, apiName: unknown, responseValue: unknown, target: unknown) => {
     const fname = typeof folderName === "string" ? folderName.trim() : "";
     if (!fname || !isSafeProjectFolderName(fname)) return { ok: false as const, error: "invalid-folder" };
 
@@ -3548,7 +3565,7 @@ export function registerProjectFsIpc(): void {
     return { ok: true as const };
   });
 
-  ipcMain.handle(
+  handle(
     "project-fs:importApisJsonPick",
     async (
       _e,
@@ -3619,7 +3636,7 @@ export function registerProjectFsIpc(): void {
     },
   );
 
-  ipcMain.handle("project-fs:delete", async (_e, folderName: unknown) => {
+  handle("project-fs:delete", async (_e, folderName: unknown) => {
     const name = typeof folderName === "string" ? folderName.trim() : "";
     if (!name || !isSafeProjectFolderName(name)) return { ok: false as const, error: "invalid-folder" };
     const root = getProjectsRoot();
@@ -3627,7 +3644,9 @@ export function registerProjectFsIpc(): void {
     let projectId: string | undefined;
     try {
       await browserFolderMigration?.catch(() => undefined);
-      projectId = (await readManifest(projectRoot))?.id;
+      const manifest = await readManifest(projectRoot);
+      if (!manifest) return { ok: false as const, error: "not-found" };
+      projectId = manifest.id;
       await rememberFolderDeletion(app.getPath("userData"), projectId);
       await fs.rm(projectRoot, { recursive: true, force: true });
       responseFiles.delete(projectRoot);
