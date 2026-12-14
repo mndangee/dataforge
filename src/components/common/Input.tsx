@@ -9,6 +9,10 @@ export type InputSizeType = "large" | "medium" | "small";
 
 export interface IInputProps {
   className?: string;
+  type?: "text" | "search";
+  autoFocus?: boolean;
+  id?: string;
+  "aria-label"?: string;
   /** 인풋 가로 길이 */
   width?: `${number}${WidthUnitType}` | number;
   /** 인풋 사이즈, 디자인 시스템(피그마 컨벤션) */
@@ -33,7 +37,7 @@ export interface IInputProps {
   suffix?: ReactNode;
 }
 
-export default function Input({ size = "medium", ...args }: IInputProps) {
+export default function Input({ size = "medium", ...args }: IInputProps): React.JSX.Element {
   const props = { ...args, size };
 
   const [isFocus, setIsFocus] = useState<boolean>(false);
@@ -54,10 +58,14 @@ export default function Input({ size = "medium", ...args }: IInputProps) {
 
   return (
     <div
-      className={`${isFocus ? "outline-border-primary/70 outline-2" : ""} ${props.error ? "!outline-border-negative" : ""} ${props.disabled ? "!outline-border-week placeholder:text-label-disabled" : "hover:outline-border-primary/70"} rounded-4 outline-border-enabled flex w-full items-center gap-3 overflow-hidden outline outline-1`}
+      className={`${props.className ?? ""} ${isFocus ? "outline-border-primary/70 outline-2" : ""} ${props.error ? "!outline-border-negative" : ""} ${props.disabled ? "!outline-border-week placeholder:text-label-disabled" : "hover:outline-border-primary/70"} rounded-4 outline-border-enabled flex w-full items-center gap-3 overflow-hidden outline outline-1`}
       style={{ width: inputWidth }}
     >
       <input
+        type={props.type}
+        autoFocus={props.autoFocus}
+        id={props.id}
+        aria-label={props["aria-label"]}
         className={`${inputType[size]} !bg-background-white placeholder:text-label-assistant disabled:text-label-disabled outline-none ${props.suffix != null ? "min-w-0 flex-1 !px-6 !pr-2" : "w-full"}`}
         placeholder={props.placeholder}
         disabled={props.disabled}

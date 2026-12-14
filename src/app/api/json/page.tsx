@@ -454,13 +454,13 @@ export default function ApiJsonPage({ api }: { api: ProjectApi }): React.JSX.Ele
       <div id="app-main" className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[#F6F8FB]">
         <header className="border-border-enabled bg-background-white shrink-0 border-b px-6 py-5">
           <div className="mx-auto flex w-full max-w-[1600px] flex-col gap-3">
-            <button
-              type="button"
+            <Btn
+              appearance="text"
               onClick={() => requestLeaveEditor(() => navigateApp(detailHref))}
-              className="typo-caption-1 text-label-assistant hover:text-label-normal w-fit cursor-pointer text-left transition-colors"
+              className="typo-caption-1 text-label-assistant hover:text-label-normal w-fit text-left transition-colors"
             >
               API 상세 &gt; 응답 편집
-            </button>
+            </Btn>
             <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
               <h1 className="typo-title-2 text-label-normal min-w-0 break-all font-bold">{sourceApiName || "새 JSON 응답"}</h1>
               {endpoint?.tran ? <span className="typo-body-2-normal text-label-assistant border-border-enabled min-w-0 break-all border-l pl-4">트랜 ID&nbsp;&nbsp;<strong className="text-label-neutral">{endpoint.tran}</strong></span> : null}
@@ -535,14 +535,14 @@ export default function ApiJsonPage({ api }: { api: ProjectApi }): React.JSX.Ele
                             onChange={(event) => setQueryConditions((rows) => rows.map((item) => item.id === row.id ? { ...item, value: event.target.value } : item))}
                             placeholder="값"
                           />
-                          <button
-                            type="button"
+                          <Btn
+                            appearance="icon"
                             aria-label="쿼리 조건 삭제"
                             onClick={() => setQueryConditions((rows) => rows.filter((item) => item.id !== row.id))}
-                            className="border-border-enabled text-label-assistant hover:text-label-negative flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg border transition-colors"
+                            className="border-border-enabled text-label-assistant hover:text-label-negative flex h-8 w-8 items-center justify-center rounded-lg border transition-colors"
                           >
                             <DeleteIcon className="h-4 w-4" />
-                          </button>
+                          </Btn>
                         </div>
                       ))}
                       <Btn

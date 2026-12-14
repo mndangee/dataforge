@@ -1,6 +1,7 @@
 "use client";
 
 // React
+import Btn from "@/components/common/Btn";
 import { useEffect, useMemo, useState } from "react";
 
 // Assets
@@ -161,42 +162,42 @@ export default function Navigation({ activeProjectSlug = null, api, editingRespo
               <NavigationTopHomeIcon className="h-[18px] w-[18px] shrink-0" />
             </a>
             {showProjectListInNav ? (
-              <button
-                type="button"
+              <Btn
+                appearance="icon"
                 aria-label="즐겨찾기 더미 폴더만 보기"
                 aria-pressed={favoritesOnlyInNav}
                 onClick={() => setFavoritesOnlyInNav((v) => !v)}
                 className={`rounded-md p-2 transition-colors hover:bg-white/10 ${favoritesOnlyInNav ? "" : "text-label-assistant hover:text-label-common"}`}
               >
                 {favoritesOnlyInNav ? <FillStarIcon className="h-[22px] w-[22px] shrink-0" /> : <StarIcon className="h-[22px] w-[22px] shrink-0" />}
-              </button>
+              </Btn>
             ) : null}
           </div>
         ) : null}
-        <button
-          type="button"
+        <Btn
+          appearance="icon"
           onClick={() => setIsNavOpen((open) => !open)}
-          className="text-label-common cursor-pointer rounded-md p-1.5 transition-colors hover:bg-white/10"
+          className="text-label-common rounded-md p-1.5 transition-colors hover:bg-white/10"
           aria-expanded={isNavOpen}
           aria-label={isNavOpen ? "네비게이션 접기" : "네비게이션 펼치기"}
         >
           <ToggleNaviIcon className="h-[18px] w-[18px] shrink-0" />
-        </button>
+        </Btn>
         {!isNavOpen ? (
           <div className="flex flex-col items-center gap-6">
             <a href="/" className="text-label-assistant hover:text-label-common rounded-md p-1.5 transition-colors hover:bg-white/10" aria-label="홈">
               <NavigationTopHomeIcon className="h-[18px] w-[18px] shrink-0" />
             </a>
             {showProjectListInNav ? (
-              <button
-                type="button"
+              <Btn
+                appearance="icon"
                 aria-label="즐겨찾기 더미 폴더만 보기"
                 aria-pressed={favoritesOnlyInNav}
                 onClick={() => setFavoritesOnlyInNav((v) => !v)}
                 className={`rounded-md p-1.5 transition-colors hover:bg-white/10 ${favoritesOnlyInNav ? "" : "text-label-assistant hover:text-label-common"}`}
               >
                 {favoritesOnlyInNav ? <FillStarIcon className="h-[22px] w-[22px] shrink-0" /> : <StarIcon className="h-[22px] w-[22px] shrink-0" />}
-              </button>
+              </Btn>
             ) : null}
           </div>
         ) : null}

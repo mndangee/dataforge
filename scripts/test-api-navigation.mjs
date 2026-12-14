@@ -593,6 +593,27 @@ async function verify(contents, profile) {
     await navigate("/");
     await clickSelector('button[aria-label="최근 요청 패널 열기"]');
     const historyButtons = "Array.from(document.querySelectorAll('#recent-requests-drawer section button'))";
+    await click(`${historyButtons}.find(b => b.title === "사용할 더미 폴더 선택" && b.innerText.includes("DEMO.LEGACY"))`, "중복 트랜 폴더 선택 열기");
+    const radios = "Array.from(document.querySelectorAll('input[name=dummy-folder-selection]'))";
+    await waitFor(`${radios}.length === 2`, "공통 라디오 후보 두 개");
+    assert.ok(await js(`(${button("이 폴더 사용")}).disabled`));
+    const controlsFit = await js(`(() => {
+      const save = ${button("이 폴더 사용")};
+      const actions = save.parentElement;
+      const [cancelBox, saveBox] = Array.from(actions.children, el => el.getBoundingClientRect());
+      return Math.abs(cancelBox.width - saveBox.width) < 1 && saveBox.right <= actions.getBoundingClientRect().right + 1;
+    })()`);
+    assert.ok(controlsFit, "폴더 선택 팝업의 두 버튼이 같은 너비로 영역 안에 표시");
+    await js(`${radios}[0].focus()`);
+    contents.focus();
+    contents.sendInputEvent({ type: "keyDown", keyCode: "Down" });
+    contents.sendInputEvent({ type: "keyUp", keyCode: "Down" });
+    await waitFor(`${radios}[1].checked`, "방향키로 다음 폴더 선택");
+    const chosenFolder = await js(`${radios}[1].value`);
+    await clickButton("이 폴더 사용");
+    await waitFor(`${radios}.length === 0`, "선택 저장 후 팝업 닫기");
+    assert.equal((await call("getAppProxyConfig")).mockTranFolderSelections["DEMO.LEGACY"], chosenFolder);
+    console.log("중복 트랜 폴더 키보드 선택·저장 및 팝업 버튼 너비 검증 통과");
     for (const row of timedRequests) {
       await waitFor(
         `${historyButtons}.some(b => b.innerText.includes(${JSON.stringify(row.tranId)}) && b.innerText.includes(${JSON.stringify(row.durationMs + "ms")}))`,

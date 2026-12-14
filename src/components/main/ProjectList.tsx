@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 
 // Components
 import Btn from "@/components/common/Btn";
+import type { checkBoxObjectType } from "@/components/common/CheckBox";
 import Loader from "@/components/common/Loader";
 import { ConfirmModal, NoticeModal } from "@/components/common/modals";
 import ProjectCard from "@/components/main/ProjectCard";
@@ -19,34 +20,40 @@ interface IProjectListProps {
   onProjectsChange?: () => void;
 }
 
-export default function ProjectsList(props: IProjectListProps) {
-  const [isLoading, setIsLoading] = useState(false);
+export default function ProjectsList(props: IProjectListProps): React.JSX.Element {
+  const [isDeleting, setIsDeleting] = useState(false);
   const [selectionMode, setSelectionMode] = useState(false);
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
-  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
+  const [checkedFolders, setCheckedFolders] = useState<checkBoxObjectType>({});
+  const [deleteTargets, setDeleteTargets] = useState<Project[]>([]);
   const [deleteNotice, setDeleteNotice] = useState("");
   const orderedProjects = [...props.projects].sort(
     (a, b) => Number(b.isFavorite) - Number(a.isFavorite) || new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime(),
   );
+  const deleteTargetLabel = deleteTargets.length === 1 ? `‘${deleteTargets[0].name}’ 폴더` : `더미 폴더 ${deleteTargets.length}개`;
+  const selectedProjects = props.projects.filter((project) => checkedFolders[project.id] === true);
+  const allSelected = props.projects.length > 0 && selectedProjects.length === props.projects.length;
 
   useEffect(() => {
     const visibleIds = new Set(props.projects.map((project) => project.id));
-    setSelectedIds((current) => new Set([...current].filter((id) => visibleIds.has(id))));
+    setCheckedFolders((current) => {
+      if (Object.keys(current).every((id) => visibleIds.has(id))) return current;
+      return Object.fromEntries(Object.entries(current).filter(([id]) => visibleIds.has(id)));
+    });
   }, [props.projects]);
 
-  const closeSelectionMode = () => {
+  const closeSelectionMode = (): void => {
     setSelectionMode(false);
-    setSelectedIds(new Set());
+    setCheckedFolders({});
   };
 
-  const deleteSelectedProjects = async (): Promise<void> => {
-    if (selectedIds.size === 0 || isLoading) return;
-    setIsLoading(true);
-    setDeleteConfirmOpen(false);
+  const deleteConfirmedProjects = async (): Promise<void> => {
+    if (deleteTargets.length === 0 || isDeleting) return;
+    setIsDeleting(true);
+    setDeleteTargets([]);
     let deletedCount = 0;
     const failures: string[] = [];
     try {
-      for (const project of props.projects.filter((item) => selectedIds.has(item.id))) {
+      for (const project of deleteTargets) {
         const result = await deleteProject(project.id);
         if (result.ok) deletedCount += 1;
         else failures.push(`${project.name}: ${formatDeleteProjectUserError(result.error ?? "delete-failed")}`);
@@ -59,30 +66,37 @@ export default function ProjectsList(props: IProjectListProps) {
           : `${deletedCount}개 더미 폴더를 삭제했습니다.`,
       );
     } finally {
-      setIsLoading(false);
+      setIsDeleting(false);
     }
   };
 
   return (
     <div className="relative w-full">
-      {isLoading && <Loader />}
+      {isDeleting && <Loader />}
       {props.projects.length > 0 ? (
         <>
           <div className="mt-6 flex min-h-9 flex-wrap items-center justify-end gap-2">
             {selectionMode ? (
               <>
-                <span className="typo-body-2-normal text-label-assistant mr-auto">{selectedIds.size}개 더미 폴더 선택</span>
+                <span className="typo-body-2-normal text-label-assistant mr-auto">{selectedProjects.length}개 더미 폴더 선택</span>
                 <Btn
                   category="secondary"
                   variant
                   size="small"
                   width="auto"
-                  onClick={() => setSelectedIds(selectedIds.size === props.projects.length ? new Set() : new Set(props.projects.map((project) => project.id)))}
+                  onClick={() => setCheckedFolders(allSelected ? {} : Object.fromEntries(props.projects.map((project) => [project.id, true])))}
                 >
-                  {selectedIds.size === props.projects.length ? "전체 해제" : "전체 선택"}
+                  {allSelected ? "전체 해제" : "전체 선택"}
                 </Btn>
                 <Btn category="secondary" variant size="small" width="auto" onClick={closeSelectionMode}>취소</Btn>
-                <Btn category="primary" size="small" width="auto" className="!bg-red-600 hover:!bg-red-700" disabled={selectedIds.size === 0} onClick={() => setDeleteConfirmOpen(true)}>
+                <Btn
+                  category="primary"
+                  size="small"
+                  width="auto"
+                  className="!bg-red-600 hover:!bg-red-700"
+                  disabled={selectedProjects.length === 0}
+                  onClick={() => setDeleteTargets(selectedProjects)}
+                >
                   선택 삭제
                 </Btn>
               </>
@@ -96,35 +110,28 @@ export default function ProjectsList(props: IProjectListProps) {
                 key={project.id}
                 project={project}
                 apiCount={getEndpointsForProject(project.id).length}
-                setIsLoading={setIsLoading}
+                onRequestDelete={() => setDeleteTargets([project])}
                 onProjectsChange={props.onProjectsChange}
                 selectionMode={selectionMode}
-                selected={selectedIds.has(project.id)}
-                onSelectionChange={(projectId, selected) => {
-                  setSelectedIds((current) => {
-                    const next = new Set(current);
-                    if (selected) next.add(projectId);
-                    else next.delete(projectId);
-                    return next;
-                  });
-                }}
+                checkedFolders={checkedFolders}
+                setCheckedFolders={setCheckedFolders}
               />
             ))}
           </div>
-          <ConfirmModal
-            isOpen={deleteConfirmOpen}
-            title="선택한 더미 폴더를 삭제할까요?"
-            message={`${selectedIds.size}개 더미 폴더와 그 안의 API·더미 응답이 모두 삭제되며 복구할 수 없습니다.`}
-            cancelLabel="취소"
-            confirmLabel="삭제"
-            onClose={() => setDeleteConfirmOpen(false)}
-            onConfirm={() => void deleteSelectedProjects()}
-          />
-          <NoticeModal isOpen={Boolean(deleteNotice)} message={deleteNotice} onClose={() => setDeleteNotice("")} />
         </>
       ) : (
         <NoProject />
       )}
+      <ConfirmModal
+        isOpen={deleteTargets.length > 0}
+        title="선택한 더미 폴더를 삭제할까요?"
+        message={`${deleteTargetLabel}와 그 안의 API·더미 응답을 삭제합니다. 삭제 후에는 복구할 수 없습니다.`}
+        cancelLabel="취소"
+        confirmLabel="삭제"
+        onClose={() => setDeleteTargets([])}
+        onConfirm={deleteConfirmedProjects}
+      />
+      <NoticeModal isOpen={Boolean(deleteNotice)} message={deleteNotice} onClose={() => setDeleteNotice("")} />
     </div>
   );
 }

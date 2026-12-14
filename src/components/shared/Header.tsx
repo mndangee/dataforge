@@ -6,6 +6,7 @@ import { useState } from "react";
 import SearchIcon from "@/assets/svg/SearchIcon";
 
 // Components
+import Input from "@/components/common/Input";
 import Btn from "@/components/common/Btn";
 
 export type HeaderVariant = "main" | "sub";
@@ -62,7 +63,7 @@ export default function Header({ className = "", variant = "sub", ...props }: He
           {props.onSearch ? (
             <div className="flex shrink-0 items-center gap-2">
               {searchOpen ? (
-                <input
+                <Input
                   type="search"
                   placeholder="검색"
                   value={searchValue}
@@ -72,17 +73,19 @@ export default function Header({ className = "", variant = "sub", ...props }: He
                   }}
                   onBlur={() => setSearchOpen(false)}
                   autoFocus
-                  className="typo-body-2-normal rounded-3 border-border-enabled bg-background-gray text-label-normal placeholder-label-assistant focus:border-border-primary w-48 border px-3 py-2 outline-none focus:ring-1 focus:ring-blue-500"
+                  size="small"
+                  width={192}
+                  aria-label="검색"
                 />
               ) : (
-                <button
-                  type="button"
+                <Btn
+                  appearance="icon"
                   onClick={() => setSearchOpen(true)}
                   className="text-label-assistant hover:bg-background-secondary-weak hover:text-label-neutral rounded p-2"
                   aria-label="검색"
                 >
                   <SearchIcon className="shrink-0" />
-                </button>
+                </Btn>
               )}
             </div>
           ) : null}

@@ -1,4 +1,5 @@
 // Assets
+import Btn from "@/components/common/Btn";
 import CloseIcon from "@/assets/svg/CloseIcon";
 
 // Internal
@@ -46,14 +47,14 @@ const ModalContents = (props: ICommonModalProps) => {
       >
         {props.children}
         {props.showCloseBtn && (
-          <button
-            type="button"
-            className="hover:bg-background-secondary-weak absolute top-6 right-6 cursor-pointer rounded p-1 text-neutral-900 hover:text-neutral-700"
+          <Btn
+            appearance="icon"
+            className="hover:bg-background-secondary-weak absolute top-6 right-6 rounded p-1 text-neutral-900 hover:text-neutral-700"
             onClick={props.onClose}
             aria-label="닫기"
           >
             <CloseIcon />
-          </button>
+          </Btn>
         )}
       </div>
     </div>
