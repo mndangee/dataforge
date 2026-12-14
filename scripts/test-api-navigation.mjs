@@ -556,8 +556,10 @@ async function verify(contents, profile) {
     await navigate("/api/detailApi?projectId=beta&apiId=beta-detail");
     await click("Array.from(document.querySelectorAll('#app-main .typo-body-1-normal')).find(el => el.textContent === 'Detail test')", "상세 테스트 응답 선택");
     await verifyLiveResponseChange(call, profile, clientPort, port, async () => {
+      await waitFor("Array.from(document.querySelectorAll('#app-main .typo-heading-2')).some(el => el.textContent === 'Detail test')", "적용할 테스트 응답 제목");
       await clickButton("응답으로 사용");
-      await waitFor("document.querySelector('#app-main')?.innerText.includes('사용중')", "상세 테스트 응답 적용");
+      await waitFor("Array.from(document.querySelectorAll('#app-main .typo-heading-2')).some(el => el.textContent === 'Detail test' && el.nextElementSibling?.textContent === '사용중')", "상세 테스트 응답 적용");
+      assert.equal((await call("getAppProxyConfig")).mockResponseValuesByApi?.beta?.["beta-detail"], "detail-test", "UI에 표시한 응답 선택을 디스크에 저장");
     });
     assert.equal(await requestOwner("DEMO.DETAIL"), "Detail test");
     assert.equal(await requestOwner(tranId), "Alpha", "다른 트랜을 적용해도 공유 트랜은 Alpha 유지");

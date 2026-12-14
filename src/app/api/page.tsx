@@ -51,7 +51,7 @@ export default function ProjectApiPage({ api }: { api: ProjectApi }): React.JSX.
   const { project, endpoint } = api;
   const resolvedApiName = endpoint.name;
   const mainScrollRef = useRef<HTMLDivElement>(null);
-  const [checkedValue, setCheckedValue] = useState("");
+  const [chosenValue, setCheckedValue] = useState("");
   const [deleteErrorNotice, setDeleteErrorNotice] = useState<{ open: boolean; message: string }>({ open: false, message: "" });
   const [latencyInput, setLatencyInput] = useState("0");
   const [latencyApplyBusy, setLatencyApplyBusy] = useState(false);
@@ -80,9 +80,7 @@ export default function ProjectApiPage({ api }: { api: ProjectApi }): React.JSX.
   const config = useMockSelectionConfig();
   const activeValue = activeResponseForDisplay(config, api);
   const activeResponse = getStoredActiveApiResponse(api, activeValue);
-  useEffect(() => {
-    setCheckedValue(activeResponse.responseValue ?? "");
-  }, [project.id, endpoint.id, activeResponse.responseValue]);
+  const checkedValue = chosenValue && getApiResponseItem(api, chosenValue) ? chosenValue : (activeResponse.responseValue ?? "");
 
   const explorerSubtext = `${endpoint.tran?.trim() || "—"} · ${endpoint.description?.trim() || "등록된 설명이 없습니다."}`;
 

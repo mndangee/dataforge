@@ -30,6 +30,7 @@ try {
     else child.kill("SIGTERM");
     if (child.exitCode === null && child.signalCode === null) {
       await Promise.race([new Promise((done) => child.once("exit", done)), delay(5000, null, { ref: false })]);
+      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
     }
   }
   await rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
