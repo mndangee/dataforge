@@ -11,13 +11,17 @@ export interface ApiResponseLatencyFieldProps {
   appliedHint?: string | null;
 }
 
-export default function ApiResponseLatencyField({ value, onValueChange, onApply, applyBusy, appliedHint }: ApiResponseLatencyFieldProps) {
+export default function ApiResponseLatencyField({ value, onValueChange, onApply, applyBusy, appliedHint }: ApiResponseLatencyFieldProps): React.JSX.Element {
   return (
-    <div className="w-full max-w-full">
-      <div className="typo-caption-1 text-label-assistant mb-2">응답 지연</div>
-      <div className="flex flex-wrap items-end gap-3">
+    <div className="w-[256px] max-w-full">
+      <div className="typo-caption-1 text-label-assistant mb-2 flex flex-wrap items-center gap-3">
+        <label htmlFor="api-response-latency">응답 지연</label>
+        {appliedHint ? <span role="status" className="text-label-primary">{appliedHint}</span> : null}
+      </div>
+      <div className="flex items-center gap-3">
         <Input
-          width={160}
+          id="api-response-latency"
+          className="min-w-0"
           size="small"
           suffix="초"
           value={value}
@@ -31,7 +35,6 @@ export default function ApiResponseLatencyField({ value, onValueChange, onApply,
         <Btn category="primary" size="small" width={88} disabled={applyBusy} onClick={onApply}>
           사용
         </Btn>
-        {appliedHint ? <span className="typo-caption-1 text-label-primary pb-2">{appliedHint}</span> : null}
       </div>
     </div>
   );

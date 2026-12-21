@@ -11,6 +11,7 @@ export interface IInputProps {
   className?: string;
   type?: "text" | "search";
   autoFocus?: boolean;
+  inputRef?: React.Ref<HTMLInputElement>;
   id?: string;
   "aria-label"?: string;
   /** 인풋 가로 길이 */
@@ -37,7 +38,7 @@ export interface IInputProps {
   suffix?: ReactNode;
 }
 
-export default function Input({ size = "medium", ...args }: IInputProps): React.JSX.Element {
+export default function Input({ size = "medium", inputRef, ...args }: IInputProps): React.JSX.Element {
   const props = { ...args, size };
 
   const [isFocus, setIsFocus] = useState<boolean>(false);
@@ -62,6 +63,7 @@ export default function Input({ size = "medium", ...args }: IInputProps): React.
       style={{ width: inputWidth }}
     >
       <input
+        ref={inputRef}
         type={props.type}
         autoFocus={props.autoFocus}
         id={props.id}

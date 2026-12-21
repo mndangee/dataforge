@@ -10,6 +10,7 @@ import DeleteIcon from "@/assets/svg/DeleteIcon";
 import ExpandArrowIcon from "@/assets/svg/ExpandArrowIcon";
 
 // Components
+import ResponseEditButton from "@/components/api/ResponseEditButton";
 import MethodTag from "@/components/common/MethodTag";
 import DropDown from "@/components/common/DropDown";
 import { ConfirmModal, NoticeModal } from "@/components/common/modals";
@@ -132,11 +133,11 @@ function buildHeader(params: {
             title={`전체 응답 ${responses.length}개 · ${expandedApiId === row.id ? "접기" : "펼치기"}`}
             aria-expanded={expandedApiId === row.id}
           >
-            {counts.default > 0 ? <span className="typo-body-2-normal font-semibold text-gray-700">Default {counts.default}</span> : null}
+            {counts.default > 0 ? <span className="typo-body-2-normal font-semibold text-gray-700">로컬 {counts.default}</span> : null}
             {counts.default > 0 && (counts.test > 0 || counts.error > 0 || counts.conditional > 0) ? <span className="typo-body-2-normal text-gray-300">·</span> : null}
-            {counts.test > 0 ? <span className="typo-body-2-normal font-semibold text-blue-700">Test {counts.test}</span> : null}
+            {counts.test > 0 ? <span className="typo-body-2-normal font-semibold text-blue-700">테스트 {counts.test}</span> : null}
             {counts.test > 0 && (counts.error > 0 || counts.conditional > 0) ? <span className="typo-body-2-normal text-gray-300">·</span> : null}
-            {counts.error > 0 ? <span className="typo-body-2-normal font-semibold text-red-700">Error {counts.error}</span> : null}
+            {counts.error > 0 ? <span className="typo-body-2-normal font-semibold text-red-700">에러 {counts.error}</span> : null}
             {counts.error > 0 && counts.conditional > 0 ? <span className="typo-body-2-normal text-gray-300">·</span> : null}
             {counts.conditional > 0 ? <span className="typo-body-2-normal font-semibold text-violet-700">조건 {counts.conditional}</span> : null}
             <ExpandArrowIcon className={`text-label-assistant ml-1 h-[7px] w-3 transition-transform ${expandedApiId === row.id ? "rotate-180" : ""}`} />
@@ -186,7 +187,7 @@ function buildHeader(params: {
         <div className="flex items-center justify-end gap-3">
           <Btn
             appearance="icon"
-            className="hover:text-label-neutral h-7 w-7 rounded p-1.5 text-[#94A3B8] transition-colors"
+            className="hover:text-label-primary focus-visible:text-label-primary h-7 w-7 rounded p-1.5 text-[#94A3B8] transition-colors"
             aria-label="수정"
             onClick={() => onEdit(row)}
           >
@@ -206,7 +207,7 @@ function buildHeader(params: {
   ];
 }
 
-export default function ApiEndpointsTable({ endpoints, project, onListChange, onEdit }: ApiEndpointsTableProps) {
+export default function ApiEndpointsTable({ endpoints, project, onListChange, onEdit }: ApiEndpointsTableProps): React.JSX.Element {
   const [deleteTarget, setDeleteTarget] = useState<ApiEndpoint | null>(null);
   const [deleteErrorOpen, setDeleteErrorOpen] = useState(false);
   const [deleteErrorMessage, setDeleteErrorMessage] = useState("");
@@ -235,7 +236,7 @@ export default function ApiEndpointsTable({ endpoints, project, onListChange, on
     setSortField("modified");
   }, [sortField]);
   useEffect(() => {
-    const onResponsesChanged = () => setResponsesTick((tick) => tick + 1);
+    const onResponsesChanged = (): void => setResponsesTick((tick) => tick + 1);
     window.addEventListener(PROJECT_API_RESPONSES_CHANGED_EVENT, onResponsesChanged);
     return () => window.removeEventListener(PROJECT_API_RESPONSES_CHANGED_EVENT, onResponsesChanged);
   }, []);
@@ -312,7 +313,7 @@ export default function ApiEndpointsTable({ endpoints, project, onListChange, on
                         : "bg-gray-100 text-gray-800"
                   }`}
                 >
-                  {response.editorType === "default" ? "Default" : response.editorType === "test" ? "Test" : "Error"}
+                  {response.editorType === "default" ? "로컬" : response.editorType === "test" ? "테스트" : "에러"}
                 </span>
                 <div className="min-w-[180px] flex-1">
                   <p className="typo-body-2-normal text-label-normal font-medium">{response.label || "이름 없는 응답"}</p>
@@ -350,9 +351,10 @@ export default function ApiEndpointsTable({ endpoints, project, onListChange, on
                     {applyingResponseValue === response.value ? "적용 중" : "응답으로 사용"}
                   </Btn>
                 )}
-                <Btn appearance="text" className="typo-caption-1 text-label-assistant hover:underline" onClick={() => navigateApp(getApiEditorHref(project.id, endpoint, response.editorType, response.value))}>
-                  상세 보기
-                </Btn>
+                <ResponseEditButton
+                  label={response.label}
+                  onClick={() => navigateApp(getApiEditorHref(project.id, endpoint, response.editorType, response.value))}
+                />
               </div>
             );
           })}
