@@ -775,7 +775,9 @@ async function verify(contents, profile) {
     await waitFor(`${historyButtons}.some(b => !b.disabled && b.innerText.includes('Beta description'))`, "Beta 기록");
     assert.ok(await js(`${historyButtons}.some(b => b.disabled && b.innerText.includes('DEMO.SHARED'))`), "폴더를 구분할 수 없는 예전 기록");
     const historySearch = `${popup}.querySelector('input[aria-label="최근 API 요청 검색"]')`;
-    const historyCount = await js(`${historyButtons}.length`);
+    // 렌더러는 주기적으로 기록을 갱신하므로 마지막 요청까지 반영된 후 검색을 시작한다.
+    const historyCount = (await call("getRecentProxyRequests")).length;
+    await waitFor(`${historyButtons}.length === ${historyCount}`, "저장된 최근 요청 전체가 화면에 반영됨");
     for (const text of ["  demo.timing  ", "DETAILAPI", "Alpha response", "프로젝트 서버에서 응답", "요청 처리 실패", "200"]) {
       await search(text, historySearch);
       const keyword = JSON.stringify(text.trim().toLowerCase());
