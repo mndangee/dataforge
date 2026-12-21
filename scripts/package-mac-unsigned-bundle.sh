@@ -1,60 +1,58 @@
 #!/usr/bin/env bash
 set -euo pipefail
-
 cd "$(dirname "$0")/.."
 
-if [[ "$(uname -s)" != "Darwin" ]]; then
-  echo "macOS 배포 묶음은 Mac에서 생성해야 합니다."
+fail() {
+  echo "$1" >&2
   exit 1
-fi
+}
 
-ARCH="${1:-arm64}"
-case "$ARCH" in
-  arm64)
-    BUILD_SCRIPT="build:mac:unsigned:arm64"
-    APP_PATH="dist/mac-arm64/DummyBridge.app"
-    ;;
-  x64)
-    BUILD_SCRIPT="build:mac:unsigned:x64"
-    APP_PATH="dist/mac/DummyBridge.app"
-    ;;
-  *)
-    echo "지원하지 않는 아키텍처입니다: $ARCH (arm64 또는 x64)"
-    exit 1
-    ;;
+[[ "$(uname -s)" == Darwin ]] || fail "Mac에서 실행해 주세요."
+arch="${1:-arm64}"
+mode="${2:-release}"
+case "$arch" in
+  arm64) app="dist/mac-arm64/DummyBridge.app" ;;
+  x64) app="dist/mac/DummyBridge.app" ;;
+  *) fail "지원하는 아키텍처는 arm64와 x64입니다." ;;
 esac
 
-npm run "$BUILD_SCRIPT"
+version=$(node -p 'require("./package.json").version')
+case "$mode" in
+  test) suffix="-test" ;;
+  release) suffix="" ;;
+  *) fail "test 또는 release를 지정해 주세요." ;;
+esac
+zip="dist/DummyBridge-${version}-macos-${arch}${suffix}.zip"
 
-if [[ ! -d "$APP_PATH" ]]; then
-  echo "빌드된 앱을 찾을 수 없습니다: $APP_PATH"
-  exit 1
+if [[ "${3:-}" != --prebuilt ]]; then
+  npm run build
 fi
 
-BUNDLE_NAME="DummyBridge-$ARCH-macos"
-BUNDLE_DIR="dist/$BUNDLE_NAME"
-VERSION="$(node -p 'require("./package.json").version')"
-ZIP_PATH="dist/DummyBridge-${VERSION}-macos-${ARCH}.zip"
+# Sign during packaging. Launching the app never needs a signing identity.
+CSC_IDENTITY_AUTO_DISCOVERY=false node_modules/.bin/electron-builder \
+  --mac dir "--$arch" --publish never -c.mac.identity=- -c.mac.notarize=false
+[[ -d "$app" ]] || fail "빌드한 앱을 찾을 수 없습니다."
 
-rm -rf "$BUNDLE_DIR"
-mkdir -p "$BUNDLE_DIR"
+# Keep previous packages intact until the exact ZIP to be distributed passes verification.
+stage=$(mktemp -d dist/.mac-bundle.XXXXXXXX)
+trap 'rm -rf "$stage"' EXIT
+folder="DummyBridge-$arch-macos"
+bundle="$stage/$folder"
+mkdir "$bundle"
+ditto "$app" "$bundle/DummyBridge.app"
+cp distribution/mac/{open.mac.command,README-MAC.txt} "$bundle/"
+chmod +x "$bundle/open.mac.command"
+ditto -c -k --sequesterRsrc --keepParent "$bundle" "$stage/bundle.zip"
 
-ditto "$APP_PATH" "$BUNDLE_DIR/DummyBridge.app"
-cp distribution/mac/open.mac.command "$BUNDLE_DIR/open.mac.command"
-cp distribution/mac/README-MAC.txt "$BUNDLE_DIR/README-MAC.txt"
-chmod +x "$BUNDLE_DIR/open.mac.command"
-
-codesign --verify --deep --strict "$BUNDLE_DIR/DummyBridge.app"
-# Verify the actual ZIP before replacing a previous successful build.
-STAGING_DIR="$(mktemp -d dist/.mac-bundle.XXXXXXXX)"
-trap 'rm -rf "$STAGING_DIR"' EXIT
-STAGED_ZIP="$STAGING_DIR/bundle.zip"
-ditto -c -k --sequesterRsrc --keepParent "$BUNDLE_DIR" "$STAGED_ZIP"
-unzip -p "$STAGED_ZIP" "$BUNDLE_NAME/open.mac.command" | cmp - distribution/mac/open.mac.command
-unzip -p "$STAGED_ZIP" "$BUNDLE_NAME/README-MAC.txt" | cmp - distribution/mac/README-MAC.txt
-mv -f "$STAGED_ZIP" "$ZIP_PATH"
-# Keep the old local build path usable by release workflows and existing scripts.
-ln -sfn "${ZIP_PATH##*/}" "dist/$BUNDLE_NAME.zip"
-
-echo "배포용 ZIP을 만들었습니다: $ZIP_PATH"
-
+ditto -x -k "$stage/bundle.zip" "$stage/unpacked"
+copy="$stage/unpacked/$folder"
+[[ -x "$copy/open.mac.command" ]] || fail "압축 해제 후 실행 파일의 권한을 확인해 주세요."
+cmp "$copy/open.mac.command" distribution/mac/open.mac.command
+cmp "$copy/README-MAC.txt" distribution/mac/README-MAC.txt
+codesign --verify --deep --strict -R '=identifier "io.github.mndangee.dummybridge"' "$copy/DummyBridge.app"
+/bin/zsh -n "$copy/open.mac.command"
+if ! codesign -d --verbose=3 "$copy/DummyBridge.app" 2>&1 | grep -Fx 'Signature=adhoc' >/dev/null; then
+  fail "ZIP 안의 앱에서 로컬 서명을 확인하지 못했습니다."
+fi
+mv -f "$stage/bundle.zip" "$zip"
+echo "Mac ZIP 생성 완료  $zip"
