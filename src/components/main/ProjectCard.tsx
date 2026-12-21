@@ -30,10 +30,13 @@ export interface IProjectCardProps {
   checkedFolders: checkBoxObjectType;
   setCheckedFolders: React.Dispatch<React.SetStateAction<checkBoxObjectType>>;
   apiCount?: number;
+  childCount?: number;
+  searchMatch?: string;
 }
 
 export default function ProjectCard(props: IProjectCardProps): React.JSX.Element {
   const { project } = props;
+  const description = props.searchMatch || project.description;
   const [pendingFavorite, setPendingFavorite] = useState<boolean | null>(null);
   const isFavorite = pendingFavorite ?? project.isFavorite;
   const projectPath = getProjectHref(project);
@@ -54,7 +57,7 @@ export default function ProjectCard(props: IProjectCardProps): React.JSX.Element
       tabIndex={0}
       aria-label={selectionMode ? `${project.name} 더미 폴더` : `${project.name} 더미 폴더 열기`}
       aria-checked={selectionMode ? selected : undefined}
-      className={`bg-background-white relative grid min-h-[76px] w-full min-w-0 cursor-pointer grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 border-b border-gray-100 px-4 py-3 transition-colors last:border-b-0 hover:bg-gray-50 sm:grid-cols-[auto_minmax(0,1fr)_90px_130px_auto] sm:px-5 ${selected ? "bg-blue-50 ring-1 ring-inset ring-[#3478F6]" : ""}`}
+      className={`bg-background-white relative grid min-h-[64px] w-full min-w-0 cursor-pointer grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 pr-4 pl-2 py-2 transition-colors hover:bg-gray-50 sm:grid-cols-[auto_minmax(0,1fr)_90px_130px_auto] sm:pr-5 ${selected ? "bg-blue-50 ring-1 ring-inset ring-[#3478F6]" : ""}`}
       onClick={openOrSelectProject}
       onKeyDown={(event) => {
         if (event.currentTarget === event.target && (event.key === "Enter" || event.key === " ")) {
@@ -93,9 +96,14 @@ export default function ProjectCard(props: IProjectCardProps): React.JSX.Element
         </Btn>}
       </div>
       <div className="pointer-events-none min-w-0">
-          <div className="typo-body-1-normal text-label-normal truncate font-bold">{project.name}</div>
-          {project.description ? (
-            <p className="typo-caption-1 text-label-assistant mt-0.5 truncate">{project.description}</p>
+          <div className="flex items-center gap-2">
+            <span className="typo-body-1-normal text-label-normal truncate font-bold" title={project.name}>{project.name}</span>
+            {Boolean(props.childCount) && <span className="typo-caption-1 text-label-assistant shrink-0">하위 폴더 {props.childCount}개</span>}
+          </div>
+          {description ? (
+            <p className={`typo-caption-1 mt-0.5 truncate ${props.searchMatch ? "text-label-neutral" : "text-label-assistant"}`} title={description}>
+              {description}
+            </p>
           ) : null}
       </div>
       <div className="typo-caption-1 text-label-assistant pointer-events-none col-start-2 sm:col-start-auto">API {props.apiCount ?? 0}개</div>

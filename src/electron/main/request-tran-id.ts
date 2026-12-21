@@ -18,6 +18,20 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
 }
 
+/** 폴더 조건에는 폼 body 필드 또는 JSON 요청 본문의 직접 속성만 사용한다. */
+export function readFolderRequestBody(raw: string, contentType: string | undefined): Record<string, unknown> {
+  if (!raw || contentType?.startsWith("multipart/")) return {};
+  if (raw.trimStart().startsWith("{")) {
+    const data = asRecord(raw);
+    return asRecord(asRecord(data?.requestMessage)?.body) ?? asRecord(data?.body) ?? data ?? {};
+  }
+  if (contentType?.includes("application/x-www-form-urlencoded") || raw.startsWith("header=") || raw.startsWith("body=")) {
+    const fields = new URLSearchParams(raw);
+    return asRecord(fields.get("body")) ?? Object.fromEntries(fields);
+  }
+  return {};
+}
+
 function tranIdIn(value: unknown): string | undefined {
   const pending = [value];
   while (pending.length) {

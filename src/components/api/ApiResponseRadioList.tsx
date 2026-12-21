@@ -2,8 +2,9 @@
 
 import Btn from "@/components/common/Btn";
 import type { Dispatch, SetStateAction } from "react";
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 
+import ResponseEditButton from "@/components/api/ResponseEditButton";
 import DeleteIcon from "@/assets/svg/DeleteIcon";
 import Radio from "@/components/common/Radio";
 import { ConfirmModal } from "@/components/common/modals";
@@ -13,11 +14,44 @@ export interface ApiResponseRadioListProps {
   items: ApiResponseItem[];
   checkedValue: string;
   setCheckedValue: Dispatch<SetStateAction<string>>;
+  onEdit: (item: ApiResponseItem) => void;
+  activeValue?: string;
+  onApplyActiveResponse: (item: ApiResponseItem) => void | Promise<void>;
+  applyBusy: boolean;
   onDeletePersistedResponse?: (item: ApiResponseItem) => void | Promise<void>;
 }
 
-export default function ApiResponseRadioList({ items, checkedValue, setCheckedValue, onDeletePersistedResponse }: ApiResponseRadioListProps) {
+export default function ApiResponseRadioList({
+  items,
+  checkedValue,
+  setCheckedValue,
+  activeValue,
+  onEdit,
+  onApplyActiveResponse,
+  applyBusy,
+  onDeletePersistedResponse,
+}: ApiResponseRadioListProps): React.JSX.Element {
   const [pendingDelete, setPendingDelete] = useState<ApiResponseItem | null>(null);
+  const selectedRow = useRef<HTMLDivElement>(null);
+  const selectionByUser = useRef(false);
+  useLayoutEffect(() => {
+    if (!selectionByUser.current) return;
+    selectionByUser.current = false;
+    const row = selectedRow.current;
+    if (!row) return;
+    row.scrollIntoView({ block: "nearest" });
+
+    // 창을 줄여 행이 잘릴 때만 위치를 보정한다. 다른 항목을 보는 중에는 되돌아가지 않는다.
+    const keepActionVisible = (): void => {
+      const viewport = row.closest("main")?.getBoundingClientRect();
+      const bounds = row.getBoundingClientRect();
+      if (viewport && bounds.top >= viewport.top && bounds.top < viewport.bottom && bounds.bottom > viewport.bottom - 80) {
+        row.scrollIntoView({ block: "nearest" });
+      }
+    };
+    window.addEventListener("resize", keepActionVisible);
+    return () => window.removeEventListener("resize", keepActionVisible);
+  }, [checkedValue]);
 
   return (
     <>
@@ -43,33 +77,51 @@ export default function ApiResponseRadioList({ items, checkedValue, setCheckedVa
       <div className="flex flex-col gap-4">
         {items.map((item) => {
           const deletable = Boolean(onDeletePersistedResponse);
+          const selected = checkedValue === item.value;
           return (
-            <div key={item.value} className="relative w-full">
-              <Radio
-                name="api-detail-response"
-                className={`w-full min-w-0 ${deletable ? "!pr-14" : ""}`}
-                label={item.label}
-                labelColorClassName={item.type === "error" ? "text-label-negative" : undefined}
-                value={item.value}
-                category="box"
-                infoText={item.infoText}
-                description={item.description}
-                checkedValue={checkedValue}
-                setCheckedValue={setCheckedValue}
-              />
-              {deletable && (
-                <Btn
-                  appearance="icon"
-                  className="hover:text-label-neutral absolute top-1/2 right-5 z-10 h-7 w-7 -translate-y-1/2 rounded rounded-md p-1.5 text-[#94A3B8] transition-colors transition-opacity"
-                  aria-label={`${item.label} 응답 삭제`}
-                  onClick={(e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    setPendingDelete(item);
+            <div key={item.value} ref={selected ? selectedRow : null} className="w-full scroll-mb-[80px]">
+              <div
+                className={`rounded-3 flex items-center gap-2 border pr-2 ${selected ? "border-border-primary bg-background-primary-weak" : "border-border-enabled bg-background-white hover:bg-background-secondary-weak"}`}
+              >
+                <Radio
+                  name="api-detail-response"
+                  className="min-w-0 flex-1 py-5 pl-3 [overflow-wrap:anywhere]"
+                  label={item.label}
+                  labelColorClassName={item.type === "error" ? "text-label-negative" : undefined}
+                  value={item.value}
+                  infoText={item.infoText}
+                  description={item.description}
+                  checkedValue={checkedValue}
+                  setCheckedValue={(value) => {
+                    selectionByUser.current = true;
+                    setCheckedValue(value);
                   }}
-                >
-                  <DeleteIcon className="h-5 w-5 shrink-0" />
-                </Btn>
+                />
+                <ResponseEditButton label={item.label} disabled={applyBusy} onClick={() => onEdit(item)} />
+                {deletable && (
+                  <Btn
+                    appearance="icon"
+                    className="hover:text-label-negative rounded-3 h-8 w-8 text-[#94A3B8] transition-colors"
+                    aria-label={`${item.label} 응답 삭제`}
+                    disabled={applyBusy}
+                    onClick={() => setPendingDelete(item)}
+                  >
+                    <DeleteIcon className="h-6 w-6 shrink-0" />
+                  </Btn>
+                )}
+              </div>
+              {(selected || item.value === activeValue) && (
+                <div className="mt-3 flex justify-end">
+                  {item.value === activeValue ? (
+                    <span className="typo-body-2-normal flex h-8 items-center font-medium text-[#087954]" role="status">
+                      사용 중
+                    </span>
+                  ) : (
+                    <Btn width="auto" size="small" disabled={applyBusy} onClick={() => void onApplyActiveResponse(item)}>
+                      {applyBusy ? "적용 중" : "응답으로 사용"}
+                    </Btn>
+                  )}
+                </div>
               )}
             </div>
           );

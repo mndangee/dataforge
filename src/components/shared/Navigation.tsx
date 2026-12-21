@@ -17,7 +17,7 @@ import Input from "@/components/common/Input";
 import useInput from "@/hooks/useInput";
 
 // Libs
-import { getApiResponseGroups, type ApiResponseItem } from "@/libs/datadummy/api";
+import { filterApiResponses, getApiResponseGroups, type ApiResponseItem } from "@/libs/datadummy/api";
 import { getAppSearchParams } from "@/libs/app-navigation";
 import { getEndpointsForProject, getProjectHref, getProjectRouteSlug, getStoredProjects, PROJECT_APIS_CHANGED_EVENT, PROJECTS_CHANGED_EVENT } from "@/libs/projects/store";
 
@@ -39,18 +39,14 @@ function JsonEditorResponseNav({ api, searchQuery }: { api: ProjectApi; searchQu
   const currentResponseValue = searchParams?.get("responseValue") ?? "";
   const currentType = searchParams?.get("type") ?? "default";
 
-  const normalizedQuery = searchQuery.trim().toLowerCase();
-  const filterResponses = (items: ApiResponseItem[]) => normalizedQuery
-    ? items.filter((item) => [item.label, item.description, item.infoText].some((value) => value?.toLowerCase().includes(normalizedQuery)))
-    : items;
   const groups = [
-    { title: "로컬 응답", items: filterResponses(localResponses), editorType: "default" as const },
-    { title: "테스트 응답", items: filterResponses(testResponses), editorType: "test" as const },
-    { title: "에러 응답", items: filterResponses(errorResponses), editorType: "error" as const },
+    { title: "로컬 응답", items: filterApiResponses(localResponses, searchQuery), editorType: "default" as const },
+    { title: "테스트 응답", items: filterApiResponses(testResponses, searchQuery), editorType: "test" as const },
+    { title: "에러 응답", items: filterApiResponses(errorResponses, searchQuery), editorType: "error" as const },
   ];
   const hasVisibleResponse = groups.some((group) => group.items.length > 0);
 
-  const renderGroup = (sectionTitle: string, items: ApiResponseItem[], editorType: "default" | "test" | "error") => items.length > 0 ? (
+  const renderGroup = (sectionTitle: string, items: ApiResponseItem[], editorType: "default" | "test" | "error"): React.JSX.Element | null => items.length > 0 ? (
     <div key={sectionTitle} className="mb-6 last:mb-0">
       <div className="typo-caption-1 text-label-assistant mb-3 px-1 font-medium tracking-wide">{sectionTitle}</div>
       <div className="flex flex-col gap-1.5">
@@ -84,7 +80,7 @@ function JsonEditorResponseNav({ api, searchQuery }: { api: ProjectApi; searchQu
   );
 }
 
-export default function Navigation({ activeProjectSlug = null, api, editingResponses = false }: NavigationProps) {
+export default function Navigation({ activeProjectSlug = null, api, editingResponses = false }: NavigationProps): React.JSX.Element {
   const [isNavOpen, setIsNavOpen] = useState(true);
   const [navProjects, setNavProjects] = useState<Project[]>([]);
   /** 페이지 이동 없이 LNB 프로젝트 목록만 즐겨찾기로 좁힘 */
@@ -126,21 +122,21 @@ export default function Navigation({ activeProjectSlug = null, api, editingRespo
   }, [favoritesOnlyInNav, hasFavoriteProjects, navProjects, navSearchInput.value, showProjectListInNav]);
 
   useEffect(() => {
-    const load = () => setNavProjects(getStoredProjects());
+    const load = (): void => setNavProjects(getStoredProjects());
     load();
     window.addEventListener(PROJECTS_CHANGED_EVENT, load);
     return () => window.removeEventListener(PROJECTS_CHANGED_EVENT, load);
   }, []);
 
   useEffect(() => {
-    const bump = () => setApisTick((t) => t + 1);
+    const bump = (): void => setApisTick((t) => t + 1);
     window.addEventListener(PROJECT_APIS_CHANGED_EVENT, bump);
     return () => window.removeEventListener(PROJECT_APIS_CHANGED_EVENT, bump);
   }, []);
 
   useEffect(() => {
     const compact = window.matchMedia("(max-width: 1180px)");
-    const collapseForSmallWindow = (event: MediaQueryListEvent | MediaQueryList) => {
+    const collapseForSmallWindow = (event: MediaQueryListEvent | MediaQueryList): void => {
       if (event.matches) setIsNavOpen(false);
     };
     collapseForSmallWindow(compact);

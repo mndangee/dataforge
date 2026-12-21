@@ -42,6 +42,15 @@ async function seedFolder(profile, slug, name, extra = []) {
     byApiName.detailApi = [
       { ...row, label: "Detail default", configuration: JSON.stringify({ owner: "Detail default" }) },
       { ...row, id: "detail-test", value: "detail-test", editorType: "test", label: "Detail test", configuration: JSON.stringify({ owner: "Detail test" }) },
+      ...Array.from({ length: 25 }, (_, n) => ({
+        ...row,
+        id: `example-${n}`,
+        value: `example-${n}`,
+        editorType: "test",
+        label: `Example ${n}`,
+        description: n === 24 ? "마지막 항목" : "",
+        queryParams: { mode: n === 24 ? "예약" : String(n) },
+      })),
     ];
   }
   const files = [
@@ -455,6 +464,13 @@ async function verify(contents, profile) {
     );
   const clickButton = (label) => click(button(label), label);
   const clickSelector = (selector) => click(`document.querySelector(${JSON.stringify(selector)})`, selector);
+  const openResponseEditor = async (label) => {
+    const action = `${label} 응답 편집`;
+    const selector = `button[aria-label="${action}"]`;
+    const edit = `document.querySelector(${JSON.stringify(selector)})`;
+    await waitFor(`${edit}?.title === ${JSON.stringify(action)} && !!${edit}.querySelector("svg") && !${edit}.innerText.trim()`, action);
+    await clickSelector(selector);
+  };
   const navigate = (path) =>
     js(`(() => {
     const link = document.createElement('a');
@@ -465,12 +481,13 @@ async function verify(contents, profile) {
   })()`);
   const routeParams = async () => new URLSearchParams((await js("location.hash")).split("?")[1]);
   const readRows = async (folder) => (await call("getResponsesStore", folder)).byApiName.sharedApi;
-  const setJson = (value) =>
+  const setEditorText = (text) =>
     js(`(() => {
     const textarea = document.querySelector('textarea');
-    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(textarea, ${JSON.stringify(JSON.stringify(value))});
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(textarea, ${JSON.stringify(text)});
     textarea.dispatchEvent(new Event('input', { bubbles: true }));
   })()`);
+  const setJson = (value) => setEditorText(JSON.stringify(value));
 
   await call("getStartupRecoveryNotice");
   const alphaBefore = await readRows("alpha");
@@ -480,7 +497,9 @@ async function verify(contents, profile) {
   await clickSelector('a[title="sharedApi"]');
   await waitFor("document.querySelector('#app-main')?.innerText.includes('Beta description')", "Beta 상세");
   assert.equal((await routeParams()).get("apiId"), betaId);
-  await clickButton("더미 설정");
+  const responseFilter = `document.querySelector('input[aria-label="응답 검색"]')`;
+  await waitFor(`${responseFilter}?.getClientRects().length > 0`, "응답이 하나여도 검색창 표시");
+  await openResponseEditor("Beta response");
   await waitFor("document.querySelector('textarea')?.value.includes('Beta')", "Beta 원본 JSON");
   assert.equal((await routeParams()).get("projectId"), "beta");
   const editorHash = await js("location.hash");
@@ -489,30 +508,127 @@ async function verify(contents, profile) {
   await reloaded;
   await waitFor("document.querySelector('textarea')?.value.includes('Beta')", "편집기 새로고침");
   assert.equal(await js("location.hash"), editorHash);
+
+  const searchField = `document.querySelector('input[aria-label="JSON에서 찾기"]')`;
+  const editor = `document.querySelector('textarea')`;
+  const key = (name, modifiers = {}) =>
+    js(`!document.activeElement.dispatchEvent(new KeyboardEvent("keydown", ${JSON.stringify({ key: name, ...modifiers, cancelable: true, bubbles: true })}))`);
+  const search = (term, selector = searchField) =>
+    js(`(() => {
+      const field = ${selector};
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, ${JSON.stringify(term)});
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+  const result = (label) => waitFor(`document.querySelector('[role="search"] [role="status"]')?.textContent === ${JSON.stringify(label)}`, label);
+  const selection = () => js(`${editor}.value.slice(${editor}.selectionStart, ${editor}.selectionEnd)`);
+  contents.focus();
+  await waitFor(`(() => {
+    const field = ${editor};
+    const start = field.value.indexOf("Beta");
+    field.focus();
+    field.setSelectionRange(start, start + 4);
+    return document.activeElement === field && field.value.slice(field.selectionStart, field.selectionEnd) === "Beta";
+  })()`, "새로고침 후 편집기에서 문자열 선택");
+  assert.equal(await key("f", { ctrlKey: true }), true);
+  await waitFor(`${searchField}?.value === 'Beta' && document.activeElement === ${searchField}`, "Ctrl+F 선택 영역 검색");
+  await result("1 / 1");
+  await key("Escape");
+  await waitFor(`!${searchField} && document.activeElement === ${editor}`, "Esc 편집기로 복귀");
+  assert.equal(await selection(), "Beta");
+  assert.ok(await js("document.querySelector('footer').innerText.includes('저장된 내용과 같습니다.')"));
+
+  const draft = { label: "한글 [a.b] <&>", notes: "x".repeat(15000), other: "한글 [A.B] <&>" };
+  await setJson(draft);
+  assert.equal(await key("f", { metaKey: true }), true);
+  await waitFor(`document.activeElement === ${searchField}`, "Command+F 검색");
+  await search("한글 [a.b] <&>");
+  await result("1 / 2");
+  await key("Enter", { isComposing: true });
+  await result("1 / 2");
+  await key("Enter");
+  await result("2 / 2");
+  await waitFor(`(() => {
+    const match = document.querySelector('mark[aria-current="true"]')?.getBoundingClientRect();
+    const main = document.querySelector('#app-main main').getBoundingClientRect();
+    const bar = document.querySelector('[role="search"]').getBoundingClientRect();
+    const header = document.querySelector('#app-main header').getBoundingClientRect();
+    return match && header.bottom <= main.top && bar.top >= main.top - 1 && match.top >= bar.bottom && match.bottom <= main.bottom;
+  })()`, "긴 JSON에서 검색창과 현재 결과 표시");
+  await key("Enter");
+  await result("1 / 2");
+  await key("Enter", { shiftKey: true });
+  await result("2 / 2");
+  await clickSelector('button[aria-label="이전 결과"]');
+  await result("1 / 2");
+  await search("검색 결과 없음");
+  await result("결과 없음");
+  await clickSelector('button[aria-label="검색 닫기"]');
+  assert.equal(await js(`${editor}.value`), JSON.stringify(draft));
+
+  const dialog = `document.querySelector('[aria-modal="true"]')`;
+  const originalRows = await readRows("beta");
+  const malformed = '{"owner": }';
+  await setEditorText(malformed);
+  await clickButton("저장");
+  await waitFor(`${dialog}?.innerText.includes("형식 오류")`, "JSON 형식 오류 안내");
+  await clickButton("확인");
+  await waitFor(`!${dialog} && ${editor}?.value === ${JSON.stringify(malformed)}`, "형식 오류 시 편집 내용 유지");
+  assert.deepEqual(await readRows("beta"), originalRows, "잘못된 JSON으로 기존 응답을 덮어쓰지 않음");
+  const waitForSavedDetail = (action) =>
+    waitFor(`!${dialog} && !${editor} && document.querySelector('#app-main')?.innerText.includes('Beta description')`, `${action} 성공 시 팝업 없이 상세 이동`);
   await setJson({ owner: "Beta edited" });
   await clickButton("저장");
-  await clickButton("확인");
-  await waitFor("document.querySelector('#app-main')?.innerText.includes('Beta description')", "저장 후 Beta 상세");
+  await waitForSavedDetail("저장");
+  assert.equal(await key("f", { ctrlKey: true }), false, "편집기 밖에서 Ctrl+F 유지");
   assert.equal(JSON.parse((await readRows("beta"))[0].configuration).owner, "Beta edited");
 
+  await clickSelector('button[aria-label="에러 응답 추가"]');
+  await waitFor(`${dialog}?.innerText.includes("로컬 응답을 복사할까요?")`, "Default 복사 안내");
+  assert.equal(await js(`${dialog}.innerText.includes("Beta response")`), false, "복사 확인창에서 응답 이름 생략");
+  await clickButton("취소");
+  await waitFor(`${editor}?.value === ""`, "취소를 누르면 빈 JSON으로 시작");
+  assert.equal((await routeParams()).get("type"), "error");
+  await clickButton("취소");
+  await clickSelector('button[aria-label="로컬 응답 추가"]');
+  await clickSelector('[aria-modal="true"] button[aria-label="닫기"]');
+  await waitFor(`!${dialog} && !${editor}`, "닫기를 누르면 상세 화면 유지");
+
   await clickButton("새 응답 추가");
-  await waitFor("Boolean(document.querySelector('textarea'))", "신규 응답 편집기");
+  await clickButton("확인");
+  await waitFor(`${editor}?.value.includes("Beta edited")`, "기존 Default JSON 복사");
+  assert.equal((await routeParams()).get("state"), "new");
+  assert.equal((await routeParams()).has("responseValue"), false, "기존 응답 ID를 저장에 사용하지 않음");
+  assert.equal((await readRows("beta")).length, 1, "복사만으로는 디스크에 저장하지 않음");
   await setJson({ owner: "Beta active" });
   await clickButton("저장하고 응답으로 사용");
-  await waitFor("document.querySelector('#app-main')?.innerText.includes('Beta description')", "저장·적용 후 Beta 상세");
+  await waitForSavedDetail("저장하고 응답으로 사용");
+  console.log("형식 오류 시 편집 내용·기존 응답 유지 및 저장·적용 성공 시 팝업 없는 상세 이동 검증 통과");
   const betaRows = await readRows("beta");
   assert.equal(betaRows.length, 2);
+  assert.equal(betaRows[1].editorType, "test", "새 응답을 추가하면 테스트 응답으로 시작");
+  assert.equal(JSON.parse(betaRows[0].configuration).owner, "Beta edited", "복사 후 저장해도 원본 보존");
+  assert.notEqual(betaRows[0].value, betaRows[1].value);
+  await clickSelector('button[aria-label="테스트 응답 추가"]');
+  await clickButton("확인");
+  await waitFor(`${editor}?.value.includes("Beta edited")`, "테스트 응답을 사용 중이어도 로컬 원본을 복사");
+  assert.equal((await routeParams()).get("type"), "test", "복사해도 추가할 유형 유지");
+  await clickButton("취소");
+  await clickButton("나가기");
+  await waitFor(`!${editor} && !!(${button("새 응답 추가")})`, "복사본 저장하지 않고 닫기");
+  assert.deepEqual(await readRows("beta"), betaRows);
+  console.log("Default 복사·빈 응답 추가·유형 유지·원본 보존 검증 통과");
   assert.deepEqual(await readRows("alpha"), alphaBefore);
 
   await js("document.querySelector('button[aria-label=\"네비게이션 펼치기\"]')?.click()");
   await clickSelector('a[title^="DEMO.JSON · json"]');
   await clickButton("첫 응답 추가하기");
+  await waitFor(`!${dialog} && ${editor}?.value === ""`, "Default가 없으면 바로 빈 편집기 열기");
   assert.equal((await routeParams()).get("apiName"), "json");
   assert.equal((await routeParams()).get("projectId"), "beta");
   await clickButton("취소");
   await clickButton("← 더미 폴더로 돌아가기");
   await clickSelector('button[title^="전체 응답"]');
-  await clickButton("상세 보기");
+  await openResponseEditor("Beta response");
   await waitFor("document.querySelector('textarea')?.value.includes('Beta edited')", "폴더 목록에서 응답 바로 열기");
   await clickButton("취소");
 
@@ -554,11 +670,38 @@ async function verify(contents, profile) {
     assert.deepEqual(await aliased.json(), { owner: "Alpha" });
     assert.ok((await call("setAppProxyConfig", { proxyServer: { servingFolderName: null } })).ok);
     await navigate("/api/detailApi?projectId=beta&apiId=beta-detail");
+    const example = `document.querySelector('input[name="api-detail-response"][value="example-24"]')`;
+    await waitFor(`${responseFilter} && !!${example}`, "긴 응답 목록");
+    assert.doesNotMatch(await js(`${responseFilter}.parentElement.parentElement.innerText`), /\d+개/, "검색창 앞에 응답 개수 숨김");
+    await openResponseEditor("Example 24");
+    await waitFor(`!!${editor}`, "선택하지 않은 응답의 JSON 바로 열기");
+    assert.equal((await routeParams()).get("responseValue"), "example-24");
+    assert.equal((await routeParams()).get("type"), "test");
+    await clickButton("취소");
+    await waitFor(`!!${example}`, "긴 목록으로 복귀");
+    await js(`${example}.closest('label').scrollIntoView({ block: 'center' })`);
+    await click(example, "목록 끝의 응답 선택");
+    await waitFor(`(() => {
+      const apply = ${button("응답으로 사용")};
+      const rect = apply?.getBoundingClientRect();
+      const title = document.querySelector('#app-main header').getBoundingClientRect();
+      const label = ${example}.closest("label").getBoundingClientRect();
+      return title.bottom <= 0 && rect && rect.top >= label.bottom && rect.top - label.bottom < 16 && rect.bottom < innerHeight &&
+        document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)?.closest('button') === apply;
+    })()`, "아래로 스크롤해도 선택한 응답을 바로 적용 가능");
+    assert.equal(await requestOwner("DEMO.DETAIL"), "Detail default", "선택만으로 응답은 바뀌지 않음");
+    for (const term of ["마지막 항목", "mode=예약", "mode=%EC%98%88%EC%95%BD", "EXAMPLE 24"]) {
+      await search(term, responseFilter);
+      await waitFor(`document.querySelectorAll('input[name="api-detail-response"]').length === 1 && ${example}?.checked`, term);
+    }
+    await search("해당 없음", responseFilter);
+    await waitFor(`!${example} && !(${button("응답으로 사용")})`, "검색에서 제외된 응답의 적용 버튼 숨김");
+    await search("Detail test", responseFilter);
     await click("Array.from(document.querySelectorAll('#app-main .typo-body-1-normal')).find(el => el.textContent === 'Detail test')", "상세 테스트 응답 선택");
     await verifyLiveResponseChange(call, profile, clientPort, port, async () => {
       await waitFor("Array.from(document.querySelectorAll('#app-main .typo-heading-2')).some(el => el.textContent === 'Detail test')", "적용할 테스트 응답 제목");
       await clickButton("응답으로 사용");
-      await waitFor("Array.from(document.querySelectorAll('#app-main .typo-heading-2')).some(el => el.textContent === 'Detail test' && el.nextElementSibling?.textContent === '사용중')", "상세 테스트 응답 적용");
+      await waitFor("Array.from(document.querySelectorAll('#app-main .typo-heading-2')).some(el => el.textContent === 'Detail test' && el.nextElementSibling?.textContent === '사용 중')", "상세 테스트 응답 적용");
       assert.equal((await call("getAppProxyConfig")).mockResponseValuesByApi?.beta?.["beta-detail"], "detail-test", "UI에 표시한 응답 선택을 디스크에 저장");
     });
     assert.equal(await requestOwner("DEMO.DETAIL"), "Detail test");
@@ -580,7 +723,7 @@ async function verify(contents, profile) {
     await waitFor("document.querySelector('#app-main')?.innerText.includes('Beta description')", "Beta 공유 응답 상세");
     await click("Array.from(document.querySelectorAll('#app-main .typo-body-1-normal')).find(el => el.textContent === 'Beta response')", "같은 응답 ID 선택");
     await clickButton("응답으로 사용");
-    await waitFor("document.querySelector('#app-main')?.innerText.includes('사용중')", "Beta 공유 응답 적용");
+    await waitFor("document.querySelector('#app-main')?.innerText.includes('사용 중')", "Beta 공유 응답 적용");
     assert.equal(await requestOwner(tranId), "Beta edited");
     assert.equal(await requestOwner("DEMO.DETAIL"), "Detail test");
     const switched = await call("getAppProxyConfig");
@@ -592,6 +735,13 @@ async function verify(contents, profile) {
     console.log("트랜별 폴더·응답 격리, 기존 전체 폴더와의 우선순위, 같은 이름·응답 ID의 실제 반환값 검증 통과");
     await navigate("/");
     await clickSelector('button[aria-label="최근 요청 패널 열기"]');
+    const popup = `document.getElementById("recent-requests-drawer")`;
+    await waitFor(`${popup} && !${popup}.hasAttribute('aria-modal')`, "최근 요청 팝업 열기");
+    const compactHeight = await js(`${popup}.clientHeight`);
+    await clickButton("크게 보기");
+    await waitFor(`${popup}.clientHeight > ${compactHeight} && ${popup}.getBoundingClientRect().top >= 0`, "화면 안에서 기록 목록 확대");
+    await clickButton("기본 크기");
+    await waitFor(`${popup}.clientHeight === ${compactHeight}`, "기록 목록 크기 복원");
     const historyButtons = "Array.from(document.querySelectorAll('#recent-requests-drawer section button'))";
     await click(`${historyButtons}.find(b => b.title === "사용할 더미 폴더 선택" && b.innerText.includes("DEMO.LEGACY"))`, "중복 트랜 폴더 선택 열기");
     const radios = "Array.from(document.querySelectorAll('input[name=dummy-folder-selection]'))";
@@ -614,17 +764,116 @@ async function verify(contents, profile) {
     await waitFor(`${radios}.length === 0`, "선택 저장 후 팝업 닫기");
     assert.equal((await call("getAppProxyConfig")).mockTranFolderSelections["DEMO.LEGACY"], chosenFolder);
     console.log("중복 트랜 폴더 키보드 선택·저장 및 팝업 버튼 너비 검증 통과");
+    await waitFor(`${historyButtons}.some(b => b.innerText.includes("DEMO.INTERRUPTED") && b.innerText.includes("요청 처리 실패"))`, "실패한 요청 표시");
     for (const row of timedRequests) {
+      const source = row.result === "mock" ? "저장된 JSON으로 응답" : "프로젝트 서버에서 응답";
       await waitFor(
-        `${historyButtons}.some(b => b.innerText.includes(${JSON.stringify(row.tranId)}) && b.innerText.includes(${JSON.stringify(row.durationMs + "ms")}))`,
+        `${historyButtons}.some(b => b.innerText.includes(${JSON.stringify(row.tranId)}) && b.innerText.includes(${JSON.stringify(row.durationMs + "ms")}) && b.innerText.includes(${JSON.stringify(source)}))`,
         `${row.tranId} 전송 완료 시간 표시`,
       );
     }
     await waitFor(`${historyButtons}.some(b => !b.disabled && b.innerText.includes('Beta description'))`, "Beta 기록");
     assert.ok(await js(`${historyButtons}.some(b => b.disabled && b.innerText.includes('DEMO.SHARED'))`), "폴더를 구분할 수 없는 예전 기록");
-    await click(`${historyButtons}.find(b => !b.disabled && b.innerText.includes('Beta description'))`, "기록에서 Beta API 열기");
-    await waitFor("document.querySelector('#app-main')?.innerText.includes('Beta description')", "최근 요청의 원래 폴더");
-    assert.equal((await routeParams()).get("projectId"), "beta");
+    const historySearch = `${popup}.querySelector('input[aria-label="최근 API 요청 검색"]')`;
+    // 렌더러는 주기적으로 기록을 갱신하므로 마지막 요청까지 반영된 후 검색을 시작한다.
+    const historyCount = (await call("getRecentProxyRequests")).length;
+    await waitFor(`${historyButtons}.length === ${historyCount}`, "저장된 최근 요청 전체가 화면에 반영됨");
+    for (const text of ["  demo.timing  ", "DETAILAPI", "Alpha response", "프로젝트 서버에서 응답", "요청 처리 실패", "200"]) {
+      await search(text, historySearch);
+      const keyword = JSON.stringify(text.trim().toLowerCase());
+      await waitFor(
+        `${historyButtons}.length > 0 && ${historyButtons}.length < ${historyCount} && ${historyButtons}.every(b => b.innerText.toLowerCase().includes(${keyword}))`,
+        `최근 요청 검색: ${text}`,
+      );
+    }
+    await search("없는-기록-12345", historySearch);
+    await waitFor(`!${historyButtons}.length && ${popup}.innerText.includes("검색과 일치하는 요청이 없습니다.")`, "검색 결과 없음");
+    assert.equal(await js(`${popup}.innerText.includes("기록 지우기")`), false, "검색 중에는 전체 삭제를 노출하지 않음");
+    await clickButton("검색 초기화");
+    await waitFor(`${historyButtons}.length === ${historyCount} && document.activeElement === ${historySearch}`, "전체 기록과 검색창 초점 복원");
+    await search("demo.timing", historySearch);
+    await clickButton("크게 보기");
+    await waitFor(`${historySearch}.value === "demo.timing" && ${historyButtons}.length === 1`, "확대 후 검색 유지");
+    await clickButton("기본 크기");
+    await js(`${historySearch}.focus()`);
+    await key("Escape");
+    await waitFor(`${popup} && !${historySearch}.value && ${historyButtons}.length === ${historyCount}`, "Esc로 검색어만 비우기");
+    await search("beta description", historySearch);
+    await waitFor(`${historyButtons}.length > 0 && ${historyButtons}.every(b => b.innerText.includes('Beta description'))`, "설명으로 원본 요청 검색");
+    console.log("최근 요청 검색, 확대, 결과 없음, 초기화와 Esc 검증 통과");
+    const clickHistory = (label) => click(`${historyButtons}.find(b => !b.disabled && b.innerText.includes(${JSON.stringify(label)}))`, `기록 선택 · ${label}`);
+    const reopenHistory = async () => {
+      await waitFor(`!${popup}`, "이동 후 히스토리 자동 닫기");
+      await clickSelector('button[aria-label="최근 요청 패널 열기"]');
+      await waitFor(`${popup} && !${historySearch}.value && ${historyButtons}.length === ${historyCount}`, "다시 열면 전체 기록 표시");
+    };
+    const waitForResponseList = async (projectId, apiId) => {
+      await waitFor(`!${popup} && !${editor} && ${responseFilter} && !!document.querySelector('input[name="api-detail-response"]')`, "히스토리가 닫히고 응답 목록 표시");
+      const params = await routeParams();
+      assert.equal(params.get("projectId"), projectId);
+      assert.equal(params.get("apiId"), apiId);
+      assert.equal(params.has("responseValue"), false);
+      assert.equal(params.has("state"), false);
+    };
+    await clickHistory("Beta response");
+    await waitForResponseList("beta", betaId);
+    assert.equal(await js(`document.querySelectorAll('input[name="api-detail-response"]').length`), 2, "요청한 폴더의 응답을 모두 표시");
+    assert.equal((await call("getAppProxyConfig")).mockTranFolderSelections[tranId], "alpha", "다른 폴더 기록을 열어도 사용 설정 유지");
+    await reopenHistory();
+    await clickHistory("Detail default");
+    await waitForResponseList("beta", "beta-detail");
+    await waitFor(`document.querySelector('input[name="api-detail-response"][value="detail-test"]')?.checked`, "이전 기록을 열어도 현재 사용 중인 응답 유지");
+    await click(`document.querySelector('input[name="api-detail-response"][value="copied-row"]')`, "히스토리에서 열린 목록에서 다른 응답 선택");
+    await waitFor(`!!(${button("응답으로 사용")})`, "선택한 응답의 사용 버튼 표시");
+    assert.equal((await call("getAppProxyConfig")).mockResponseValuesByApi.beta["beta-detail"], "detail-test", "응답을 선택만 하면 적용되지 않음");
+    await reopenHistory();
+    await js("history.back()");
+    await waitForResponseList("beta", betaId);
+    await reopenHistory();
+    await clickHistory("Detail test");
+    await waitForResponseList("beta", "beta-detail");
+    await reopenHistory();
+    await clickHistory("이전 단일 API 기록");
+    await waitForResponseList("alpha", "solo-id");
+    await reopenHistory();
+    await clickHistory("Beta response");
+    await waitForResponseList("beta", betaId);
+    await openResponseEditor("Beta response");
+    await waitFor(`${editor}?.value.includes("Beta edited")`, "목록의 연필 아이콘으로 선택한 JSON 편집");
+    await reopenHistory();
+    console.log("히스토리에서 요청한 폴더의 응답 목록 열기, 기존 사용 설정 유지와 편집 검증 통과");
+    await waitFor(`(() => {
+      const action = (${button("저장하고 응답으로 사용")}).getBoundingClientRect();
+      const toggle = document.querySelector('button[aria-controls="recent-requests-drawer"]').getBoundingClientRect();
+      const panel = ${popup}.getBoundingClientRect();
+      return toggle.right <= innerWidth && toggle.bottom <= innerHeight && panel.bottom < toggle.top &&
+        action.right < toggle.left && action.top >= panel.bottom && panel.top > 0;
+    })()`, "팝업과 아이콘이 저장 버튼을 가리지 않음");
+    await setJson({ owner: "Unsaved" });
+    await key("f", { ctrlKey: true });
+    await waitFor(`document.activeElement === ${searchField}`, "최근 요청을 열고 JSON 검색");
+    await key("Escape");
+    await waitFor(`!${searchField} && !!${popup}`, "검색창만 닫기");
+    await search("Detail test", historySearch);
+    await clickHistory("Detail test");
+    await clickButton("계속 수정");
+    assert.ok(await js(`${editor}?.value.includes("Unsaved")`), "미저장 내용 유지");
+    assert.ok(await js(`${popup} && ${historySearch}.value === "Detail test"`), "이동 취소 시 팝업과 검색어 유지");
+    await clickHistory("Detail test");
+    await clickButton("나가기");
+    await waitForResponseList("beta", "beta-detail");
+    await reopenHistory();
+    await clickHistory("Beta response");
+    await waitForResponseList("beta", betaId);
+    await openResponseEditor("Beta response");
+    await waitFor(`${editor}?.value.includes("Beta edited")`, "미저장 내용 폐기 후 원래 응답 확인");
+    await reopenHistory();
+    await clickSelector('button[aria-label="최근 요청 패널 닫기"]');
+    await waitFor(`!${popup}`, "아이콘으로 최근 요청 접기");
+    await reopenHistory();
+    await clickButton("취소");
+    await waitFor(`!${popup} && document.querySelector('#app-main')?.innerText.includes('Beta description')`, "편집 취소 후 상세로 복귀하며 히스토리 닫기");
+    console.log("화면 이동 시 히스토리 자동 닫기와 이동 취소 시 팝업·검색어 유지 검증 통과");
   } finally {
     await call("setAppProxyConfig", { proxyServer: { enabled: false }, interceptGateway: { enabled: false } });
   }
@@ -641,6 +890,16 @@ async function verify(contents, profile) {
   );
   assert.equal((await call("getAppProxyConfig")).mockActiveApiResponses.sharedApi.responseValue, "copied-row");
   assert.deepEqual(await readRows("alpha"), alphaBefore);
+
+  await navigate("/");
+  await clickSelector('button[aria-label="최근 요청 패널 열기"]');
+  await click(
+    `Array.from(document.querySelectorAll('#recent-requests-drawer section button')).find(b => b.innerText.includes("Beta response"))`,
+    "삭제한 응답의 기록 열기",
+  );
+  await waitFor(`!${editor} && !!(${button("새 응답 추가")})`, "삭제한 응답은 다른 JSON 대신 API 상세로 이동");
+  assert.equal((await routeParams()).get("apiId"), betaId);
+  await waitFor('!document.getElementById("recent-requests-drawer")', "삭제된 응답의 상세 이동 후 히스토리 닫힘");
 
   for (const path of ["/api/sharedApi", "/api/json?state=edit&apiName=sharedApi&responseValue=copied-row", "/api/sharedApi?projectId=beta&apiId=alpha-api"]) {
     await navigate(path);
@@ -680,6 +939,17 @@ async function seedProfile(profile) {
     JSON.stringify({
       version: 1,
       requests: [
+        {
+          id: "legacy-solo",
+          timestamp: new Date().toISOString(),
+          method: "POST",
+          path: "/api",
+          result: "mock",
+          statusCode: 200,
+          durationMs: 1,
+          tranId: "DEMO.SOLO",
+          responseLabel: "이전 단일 API 기록",
+        },
         {
           id: "legacy",
           timestamp: new Date().toISOString(),

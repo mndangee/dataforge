@@ -23,7 +23,7 @@ Assets에는 위 두 파일을 첨부하고, 각 운영체제의 다운로드 �
 
 ### 설치 · 실행
 
-- **macOS**에서는 ZIP을 풀고 해당 폴더에서 터미널을 열어 `./open.mac.command`를 실행합니다. 터미널에 `permission denied`가 뜨면 `chmod +x ./open.mac.command`를 실행한 뒤 `./open.mac.command`를 다시 실행합니다.
+- **macOS**에서는 ZIP을 풀고 해당 폴더의 터미널에서 `./open.mac.command`를 실행합니다. 로컬 서명 빌드로 Apple 공증이 없어 macOS에서 첫 실행 승인을 요청할 수 있습니다.
 - **Windows**: 내려받은 EXE를 바로 실행합니다. 별도 설치는 필요하지 않습니다.
 
 ### 주요 기능 (이번 빌드 기준)
@@ -39,7 +39,7 @@ Assets에는 위 두 파일을 첨부하고, 각 운영체제의 다운로드 �
 
 ### Node 관련 (사용자 안내)
 
-- **앱(EXE/DMG) 실행**: Electron에 런타임이 포함되어 있어 **시스템에 Node가 없어도** 됩니다.
+- **앱(EXE/ZIP) 실행**: Electron에 런타임이 포함되어 있어 **시스템에 Node가 없어도** 됩니다.
 - **업스트림 자동 실행**을 쓰는 경우에만 별도 **Node(또는 설정한 node.exe 경로)**가 필요할 수 있습니다.
 
 ### 소스에서 빌드하려면
@@ -48,10 +48,11 @@ Assets에는 위 두 파일을 첨부하고, 각 운영체제의 다운로드 �
 git clone https://github.com/mndangee/dataforge.git
 cd dataforge
 npm install
-npm run build:release
+npm run build:mac   # Mac 로컬 테스트
+npm run build:win   # Windows x64
 ```
 
-산출물은 저장소 루트 **`dist/`** 에 생성됩니다.
+산출물은 저장소의 `dist/`에 생성됩니다. Mac의 `-test.zip`은 로컬 테스트용입니다. Mac 배포용 ZIP은 `npm run build:mac:release`로 만듭니다.
 
 ### 알려진 제한
 

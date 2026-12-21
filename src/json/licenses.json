@@ -24,6 +24,18 @@
     "repository": "git+https://github.com/alex8088/electron-toolkit.git"
   },
   {
+    "name": "@electron/asar",
+    "version": "4.3.4",
+    "license": "MIT",
+    "repository": "git+https://github.com/electron/asar.git"
+  },
+  {
+    "name": "@electron/universal",
+    "version": "3.0.6",
+    "license": "MIT",
+    "repository": "git+https://github.com/electron/universal.git"
+  },
+  {
     "name": "@tailwindcss/vite",
     "version": "4.2.1",
     "license": "MIT",
@@ -102,6 +114,24 @@
     "repository": "github:ArnaudBarre/eslint-plugin-react-refresh"
   },
   {
+    "name": "glob",
+    "version": "15.0.3",
+    "license": "BlueOak-1.0.0",
+    "repository": "git@github.com:isaacs/node-glob.git"
+  },
+  {
+    "name": "json5",
+    "version": "2.2.3",
+    "license": "MIT",
+    "repository": "git+https://github.com/json5/json5.git"
+  },
+  {
+    "name": "minimatch",
+    "version": "11.0.12",
+    "license": "BlueOak-1.0.0",
+    "repository": "git+ssh://git@github.com/isaacs/minimatch.git"
+  },
+  {
     "name": "postcss",
     "version": "8.5.33",
     "license": "MIT",
@@ -144,10 +174,34 @@
     "repository": "git+https://github.com/Andarist/react-textarea-autosize.git"
   },
   {
+    "name": "rimraf",
+    "version": "6.1.4",
+    "license": "BlueOak-1.0.0",
+    "repository": "git@github.com:isaacs/rimraf.git"
+  },
+  {
+    "name": "semver",
+    "version": "6.3.2",
+    "license": "ISC",
+    "repository": "git+https://github.com/npm/node-semver.git"
+  },
+  {
+    "name": "semver",
+    "version": "7.8.6",
+    "license": "ISC",
+    "repository": "git+https://github.com/npm/node-semver.git"
+  },
+  {
     "name": "tailwindcss",
     "version": "4.2.1",
     "license": "MIT",
     "repository": "https://github.com/tailwindlabs/tailwindcss.git"
+  },
+  {
+    "name": "tar",
+    "version": "8.1.7",
+    "license": "BlueOak-1.0.0",
+    "repository": "git+https://github.com/isaacs/node-tar.git"
   },
   {
     "name": "typescript",

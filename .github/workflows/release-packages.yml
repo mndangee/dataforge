@@ -49,24 +49,25 @@ jobs:
           mkdir -p release-assets
           cp dist/*-windows-x64.exe release-assets/
           node scripts/test-packaged.mjs release-assets/*-windows-x64.exe
-      - name: Package and open macOS application from release ZIP
-        if: runner.os == 'macOS'
-        env:
-          # The unsigned build explicitly selects ad hoc signing without a certificate or secrets.
-          CSC_FOR_PULL_REQUEST: 'true'
-        run: |
-          npm run bundle:mac:unsigned:arm64
-          version=$(node -p 'require("./package.json").version')
-          mkdir -p release-assets "$RUNNER_TEMP/zip-test"
-          cp dist/DummyBridge-arm64-macos.zip "release-assets/DummyBridge-${version}-macos-arm64.zip"
-          ditto -x -k "release-assets/DummyBridge-${version}-macos-arm64.zip" "$RUNNER_TEMP/zip-test"
-          bundle="$RUNNER_TEMP/zip-test/DummyBridge-arm64-macos"
-          test -x "$bundle/open.mac.command"
-          codesign --verify --deep --strict "$bundle/DummyBridge.app"
-          node scripts/test-packaged.mjs "$bundle/DummyBridge.app/Contents/MacOS/DummyBridge"
       - name: Check tag version
         if: github.event_name == 'workflow_dispatch'
         run: test "$GITHUB_REF_NAME" = "v$(node -p 'require("./package.json").version')"
+      - name: Package and open macOS application from ZIP
+        if: runner.os == 'macOS'
+        env:
+          # Only the ad hoc identity is used. No signing secrets are passed to PRs.
+          CSC_FOR_PULL_REQUEST: 'true'
+        run: |
+          bash scripts/package-mac-unsigned-bundle.sh arm64 release --prebuilt
+          version=$(node -p 'require("./package.json").version')
+          zip="dist/DummyBridge-${version}-macos-arm64.zip"
+          ditto -x -k "$zip" "$RUNNER_TEMP/zip-test"
+          bundle="$RUNNER_TEMP/zip-test/DummyBridge-arm64-macos"
+          node scripts/test-packaged.mjs "$bundle/DummyBridge.app/Contents/MacOS/DummyBridge"
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
+            mkdir -p release-assets
+            cp "$zip" release-assets/
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.event_name == 'workflow_dispatch'
         with:

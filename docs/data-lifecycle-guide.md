@@ -15,7 +15,7 @@
 | **A. 디스크 (Electron)** | `window.api.projects` 가 있거나, `ipcRenderer.invoke("project-fs:…")` 를 쓸 수 있을 때 | `{userData}/DummyBridge-projects/{폴더명}/project.json` 등 |
 | **B. localStorage 폴백** | 위 API가 없을 때 (브라우저만 띄운 경우 등) | 프로젝트 저장 키에 JSON 배열 통째로 |
 
-분기 코드 위치: **`src/libs/projects/store.ts`** 의 `getProjectsApi()`, `addProject`, `deleteProject`, `updateProjectFavorite`, `hydrateProjects`.
+분기 코드 위치: **`src/libs/projects/store.ts`** 의 `getProjectsApi()`, `addProject`, `deleteProjects`, `updateProjectFavorite`, `hydrateProjects`.
 
 ---
 
@@ -28,7 +28,7 @@
 | **렌더러 → 메인 IPC 노출 (preload)** | `src/electron/preload/index.ts` |
 | **앱 시작 시 디스크에서 목록 채우기** | `src/electron/renderer/App.tsx` → `hydrateProjects()` |
 | **프로젝트 생성 모달에서 저장 버튼** | `src/components/main/CreateProjectModal.tsx` → `addProject()` |
-| **카드에서 즐겨찾기·삭제** | `src/components/main/ProjectCard.tsx` → `updateProjectFavorite()`, `deleteProject()` |
+| **카드에서 즐겨찾기·삭제** | `src/components/main/ProjectCard.tsx` → `updateProjectFavorite()`, `deleteProjects()` |
 | **API별 “지금 고른 응답” localStorage** | `src/libs/datadummy/api.ts` (`getStoredActiveApiResponse` / `setStoredActiveApiResponse`) |
 | **그 응답을 고를 때 저장하는 화면** | `src/app/api/page.tsx`, `src/app/api/json/page.tsx` |
 | **폴더 구조 설명(주석)** | `src/libs/project-fs/layout.ts` |
@@ -78,28 +78,25 @@
 - 예전 프로필에 디스크 폴더 기록이 있으면 비어 있는 목록도 사용자가 저장한 상태로 유지합니다. 브라우저에만 저장한 폴더는 첫 이전에서 API와 응답을 함께 옮깁니다.
 - 이미 이전한 폴더는 ID로 확인합니다. 같은 저장 폴더명을 쓰는 별도 ID는 `-2`, `-3` 순서로 분리하고, 이전해 온 연결 설정도 새 경로를 따릅니다.
 
-### 4.3 API 화면에서 “선택한 응답” (별도 저장)
+### 4.3 응답 저장과 원본 파일
 
-- 시나리오 **목록** 자체는 코드에 박힌 목 데이터 (`getApiResponseGroups` 등).
-- 사용자가 라디오 등으로 고른 **활성 응답** 은 **브라우저 localStorage** 에만 저장됩니다.  
-  - 키: **`active-api-response:${apiName}`**  
-  - 함수: **`setStoredActiveApiResponse`**, **`getStoredActiveApiResponse`** (`src/libs/datadummy/api.ts`)
-- 호출하는 화면: **`src/app/api/page.tsx`**, **`src/app/api/json/page.tsx`**
-
-프로젝트 **폴더** 와는 별개이므로, “API에서 고른 응답”만 백업하려면 해당 localStorage 키를 알아두면 됩니다.
+- 폴더의 JSON은 `apis/responses-store.json`에 로컬 응답으로 등록합니다. 원본의 상대 경로와 내용 해시를 응답마다 저장하고 선택한 상위 폴더와 작업 공간 ID를 앱의 `import-source-registry.json`에 기록합니다.
+- `project-fs:upsertApiResponse`에서 로컬 본문을 저장할 때 `folder-json.ts`가 경로와 원본 변경 여부를 검사합니다. 연결된 파일만 함께 갱신합니다. 직접 추가하거나 복사한 응답에는 원본 경로가 없습니다.
+- `persistMockActiveApiResponse`는 폴더와 API별 응답 선택을 앱 설정에 기록합니다. 응답을 선택하거나 삭제할 때 원본 JSON은 변경하지 않습니다.
 
 ---
 
 ## 5. 삭제 (Delete)
 
-### 5.1 `deleteProject(projectId)`
+### 5.1 `deleteProjects(projectIds)`
 
 파일: **`src/libs/projects/store.ts`**
 
-1. `getStoredProjects()` 에서 `projectId` 로 항목을 찾음. 없으면 `{ ok: false, error: "not-found" }`.
+1. 선택한 ID로 각 더미 폴더를 찾습니다. 폴더를 찾지 못하면 해당 ID를 실패 결과에 포함합니다.
 2. **디스크 모드**: `folderName` 이 있어야 함 → IPC **`project-fs:delete`** 에 폴더명 전달.  
    - 메인: `fs.rm(projectRoot, { recursive: true, force: true })` 로 **폴더 통째 삭제**.
-3. **localStorage 모드**: 배열에서 해당 id 제거 후 **`writeLegacyList(next)`**.
+3. 브라우저에서는 선택한 폴더의 API, 응답, 연결 설정과 목록을 함께 정리합니다.
+4. 삭제 결과를 모두 받은 뒤 성공한 폴더를 목록에서 한 번에 제거하고 실패한 폴더 이름과 이유를 표시합니다.
 
 UI 예: **`ProjectCard.tsx`** 의 삭제 버튼.
 
@@ -113,7 +110,7 @@ UI 예: **`ProjectCard.tsx`** 의 삭제 버튼.
 
 ```
 [사용자] 생성/삭제/즐겨찾기
-    → store.ts (addProject / deleteProject / updateProjectFavorite)
+    → store.ts (addProject / deleteProjects / updateProjectFavorite)
         → (Electron) IPC project-fs:* → project-fs.ts 가 파일 시스템 조작
         → (브라우저) localStorage 프로젝트 배열 덮어쓰기
     → notifyProjectsChanged() → 프로젝트 변경 이벤트 → UI 갱신

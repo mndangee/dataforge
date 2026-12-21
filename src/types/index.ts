@@ -107,6 +107,7 @@ export interface MockActiveApiResponseRef {
 }
 
 export interface Project {
+  importRoute?: { collection: string; directory: string; rootName?: string };
   id: string
   name: string
   description: string

@@ -10,15 +10,13 @@ export interface ApiExplorerHeaderProps {
   className?: string;
   /** API 이름 (예: DEMO.API0001) */
   title: string;
-  currentResponseValue?: string | null;
   /** 제목 아래 설명 */
   subtext?: string;
   /** 빈 응답 편집 화면 열기 */
   onNewResponseClick: () => void;
-  onSettingsClick: () => void;
 }
 
-export default function ApiExplorerHeader({ className = "", title, currentResponseValue = null, subtext, onNewResponseClick, onSettingsClick }: ApiExplorerHeaderProps) {
+export default function ApiExplorerHeader({ className = "", title, subtext, onNewResponseClick }: ApiExplorerHeaderProps): React.JSX.Element {
   return (
     <header className={`bg-background-white w-full min-w-0 py-6 ${className}`}>
       <div className="mx-auto flex w-full max-w-[1600px] flex-col items-stretch justify-between gap-5 px-6 lg:flex-row lg:items-start">
@@ -30,14 +28,9 @@ export default function ApiExplorerHeader({ className = "", title, currentRespon
           <p className="typo-body-2-normal text-label-assistant mt-1 break-words">{subtext}</p>
         </div>
 
-        <div className="grid w-full shrink-0 grid-cols-1 gap-2 sm:grid-cols-2 lg:w-auto lg:gap-3">
-          <Btn category="primary" size="medium" width="100%" className="lg:!w-[140px]" onClick={onNewResponseClick}>
-            새 응답 추가
-          </Btn>
-          <Btn category="primary" size="medium" variant width="100%" className="lg:!w-[120px]" disabled={!currentResponseValue} onClick={onSettingsClick}>
-            더미 설정
-          </Btn>
-        </div>
+        <Btn category="primary" width={140} onClick={onNewResponseClick}>
+          새 응답 추가
+        </Btn>
       </div>
     </header>
   );

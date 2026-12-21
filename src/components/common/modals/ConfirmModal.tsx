@@ -9,8 +9,10 @@ import Modal from "@/components/common/Modal";
 
 export interface ConfirmModalProps {
   isOpen: boolean;
-  /** 취소·배경 클릭(처리 중이 아닐 때) */
+  /** 배경 또는 닫기 버튼 클릭 */
   onClose: () => void;
+  /** 취소 버튼에 별도 동작이 있을 때만 지정 */
+  onCancel?: () => void;
   title?: string;
   message: ReactNode;
   cancelLabel?: string;
@@ -25,6 +27,7 @@ export interface ConfirmModalProps {
 export default function ConfirmModal({
   isOpen,
   onClose,
+  onCancel = onClose,
   title,
   message,
   cancelLabel = "취소",
@@ -32,10 +35,10 @@ export default function ConfirmModal({
   onConfirm,
   showCloseBtn = false,
   anchorMain = false,
-}: ConfirmModalProps) {
+}: ConfirmModalProps): React.JSX.Element {
   const [busy, setBusy] = useState(false);
 
-  const handleConfirm = () => {
+  const handleConfirm = (): void => {
     void (async () => {
       setBusy(true);
       try {
@@ -55,7 +58,7 @@ export default function ConfirmModal({
         {title ? <h2 className="typo-title-3 text-label-normal w-full font-bold">{title}</h2> : null}
         <div className={`typo-body-2-normal text-label-neutral w-full ${title ? "mt-3" : ""}`}>{message}</div>
         <div className="mt-8 flex w-full flex-wrap items-center justify-center gap-3">
-          <Btn category="secondary" variant width={128} disabled={busy} onClick={onClose}>
+          <Btn category="secondary" variant width={128} disabled={busy} onClick={onCancel}>
             {cancelLabel}
           </Btn>
           <Btn category="primary" width={128} disabled={busy} onClick={handleConfirm}>

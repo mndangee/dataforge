@@ -16,11 +16,10 @@ export interface EmptyApiJsonResponseStateProps {
 /**
  * 응답 JSON이 없을 때 — {@link ApiResponseSection}과 동일한 래퍼·상태 카드·하단 흰 카드 형태
  */
-export default function EmptyApiJsonResponseState({ href }: EmptyApiJsonResponseStateProps) {
-
+export default function EmptyApiJsonResponseState({ href }: EmptyApiJsonResponseStateProps): React.JSX.Element {
   return (
     <div className="mx-auto w-full max-w-[1600px] space-y-5">
-      <ApiResponseStatus title="등록된 응답 없음" status="요청을 처리하려면 응답 시나리오를 먼저 설정해 주세요." hasSelectedResponse={false} showApplyButton={false} />
+      <ApiResponseStatus title="등록된 응답 없음" status="요청을 처리하려면 응답 시나리오를 먼저 설정해 주세요." hasSelectedResponse={false} />
 
       <div className="border-border-enabled rounded-3 bg-background-white flex min-h-[320px] border p-7">
         <div className="flex w-full flex-col items-center justify-center px-4 py-8 text-center">

@@ -14,6 +14,7 @@ export interface ApiResponseItem {
   configuration: string;
   queryParams?: Record<string, string>;
   updatedAt?: string;
+  sourceFilePath?: string;
 }
 
 export interface ApiResponseGroups {
@@ -33,7 +34,7 @@ export interface ActiveApiResponseState {
 
 /** 응답 편집 화면과 목록에서 공통으로 사용하는 응답 유형 */
 export const API_RESPONSE_TYPE_OPTIONS = [
-  { value: "기본", type: "default" as const },
+  { value: "로컬", type: "default" as const },
   { value: "테스트", type: "test" as const },
   { value: "에러", type: "error" as const },
 ];
@@ -110,10 +111,20 @@ function savedRowToApiItem(row: SavedApiResponseRow): ApiResponseItem {
     configuration: row.configuration,
     queryParams: row.queryParams,
     updatedAt: row.updatedAt,
+    sourceFilePath: row.sourceFilePath,
     infoText: row.queryParams && Object.keys(row.queryParams).length
-      ? `?${new URLSearchParams(row.queryParams).toString()}`
+      ? `?${Object.entries(row.queryParams).map(([key, value]) => `${key}=${value}`).join("&")}`
       : undefined,
   };
+}
+
+export function filterApiResponses(items: ApiResponseItem[], query: string): ApiResponseItem[] {
+  const keyword = query.trim().toLowerCase();
+  if (!keyword) return items;
+  return items.filter((item) =>
+    [item.label, item.description, item.infoText].some((field) => field?.toLowerCase().includes(keyword)) ||
+    (item.queryParams && `?${new URLSearchParams(item.queryParams)}`.toLowerCase().includes(keyword)),
+  );
 }
 
 export function getApiResponseGroups({ project, endpoint }: ProjectApi): ApiResponseGroups {

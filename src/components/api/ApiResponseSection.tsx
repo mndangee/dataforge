@@ -2,7 +2,8 @@
 
 // React
 import Btn from "@/components/common/Btn";
-import type { Dispatch, ReactNode, SetStateAction } from "react";
+import { useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
+import Input from "@/components/common/Input";
 
 // Assets
 import AddBtnIcon from "@/assets/svg/AddBtnIcon";
@@ -15,9 +16,11 @@ import ApiResponseStatus from "@/components/api/ApiResponseStatus";
 import { getApiEditorHref } from "@/libs/projects/api-route";
 import type { ProjectApi } from "@/libs/projects/api-identity";
 import { navigateApp } from "@/libs/app-navigation";
-import { getApiResponseGroups, type ApiResponseItem } from "@/libs/datadummy/api";
+import { filterApiResponses, getApiResponseGroups, type ApiResponseEditorTypeKey, type ApiResponseItem } from "@/libs/datadummy/api";
 
 export interface ApiResponseSectionProps {
+  latencyField: ReactNode;
+  onAdd: (type: ApiResponseEditorTypeKey) => void;
   api: ProjectApi;
   className?: string;
   checkedValue: string;
@@ -29,13 +32,13 @@ export interface ApiResponseSectionProps {
   onDeletePersistedResponse?: (item: ApiResponseItem) => void | Promise<void>;
 }
 
-function ApiResponseColumnHeader({ title, api, type }: { title: string; api: ProjectApi; type: "default" | "test" | "error" }) {
+function ApiResponseColumnHeader({ title, onAdd }: { title: string; onAdd: () => void }): React.JSX.Element {
   return (
     <div className="border-border-enabled flex items-center justify-between border-b pb-5">
       <div className="flex min-w-0 items-center gap-2">
         <span className="typo-body-1-normal text-label-normal font-bold tracking-wide">{title}</span>
       </div>
-      <Btn appearance="icon" onClick={() => navigateApp(getApiEditorHref(api.project.id, api.endpoint, type))} aria-label={`${title} 추가`}>
+      <Btn appearance="icon" onClick={onAdd} aria-label={`${title} 추가`}>
         <AddBtnIcon />
       </Btn>
     </div>
@@ -43,26 +46,20 @@ function ApiResponseColumnHeader({ title, api, type }: { title: string; api: Pro
 }
 
 function ApiResponseColumn({
-  className = "",
   title,
-  api,
-  type,
+  onAdd,
   withDivider = false,
   children,
 }: {
-  className?: string;
   title: string;
-  api: ProjectApi;
-  type: "default" | "test" | "error";
+  onAdd: () => void;
   withDivider?: boolean;
   children: ReactNode;
-}) {
+}): React.JSX.Element {
   return (
-    <div
-      className={`${withDivider ? "after:bg-border-enabled relative mr-5 pr-5 after:absolute after:top-0 after:right-0 after:h-full after:w-px after:content-['']" : ""} ${className}`}
-    >
+    <div className={withDivider ? "border-border-enabled min-w-0 lg:mr-5 lg:border-r lg:pr-5" : "min-w-0"}>
       <div className="flex flex-col gap-7">
-        <ApiResponseColumnHeader title={title} api={api} type={type} />
+        <ApiResponseColumnHeader title={title} onAdd={onAdd} />
         {children}
       </div>
     </div>
@@ -70,6 +67,8 @@ function ApiResponseColumn({
 }
 
 export default function ApiResponseSection({
+  latencyField,
+  onAdd,
   api,
   className = "",
   checkedValue,
@@ -78,52 +77,61 @@ export default function ApiResponseSection({
   onApplyActiveResponse,
   applyBusy = false,
   onDeletePersistedResponse,
-}: ApiResponseSectionProps) {
-  const { localResponses, testResponses, errorResponses } = getApiResponseGroups(api);
-  const allItems = [...localResponses, ...testResponses, ...errorResponses];
-  const selectedItem = allItems.find((item) => item.value === checkedValue) ?? localResponses[0];
+}: ApiResponseSectionProps): React.JSX.Element {
+  const [query, setQuery] = useState("");
+  const groups = getApiResponseGroups(api);
+  const localResponses = filterApiResponses(groups.localResponses, query);
+  const testResponses = filterApiResponses(groups.testResponses, query);
+  const errorResponses = filterApiResponses(groups.errorResponses, query);
+  const visible = [...localResponses, ...testResponses, ...errorResponses];
+  // 검색 결과 밖의 응답을 실수로 적용하지 않도록 화면에 보이는 선택만 허용한다.
+  const selectedItem = visible.find((item) => item.value === checkedValue);
   const isActiveSelection = Boolean(selectedItem && activeValue === selectedItem.value);
+
+  const onEdit = (item: ApiResponseItem): void => {
+    const type = item.type === "local" ? "default" : item.type;
+    navigateApp(getApiEditorHref(api.project.id, api.endpoint, type, item.value));
+  };
+  const listProps = { checkedValue, setCheckedValue, activeValue, onApplyActiveResponse, applyBusy, onDeletePersistedResponse, onEdit };
 
   return (
     <div className={`mx-auto w-full max-w-[1600px] space-y-5 ${className}`}>
+      <div className="flex flex-wrap items-end justify-between gap-5">
+        {latencyField}
+        <Input
+          type="search"
+          size="small"
+          aria-label="응답 검색"
+          placeholder="응답 이름, 설명, 쿼리 조건 검색"
+          className="ml-auto max-w-[300px] min-w-0 flex-[1_1_280px]"
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+        />
+      </div>
       <ApiResponseStatus
-        title={selectedItem?.label ?? ""}
-        status={isActiveSelection ? "사용중" : (selectedItem?.description ?? "")}
+        title={selectedItem?.label ?? (visible.length ? "응답을 선택해 주세요" : "검색 결과가 없습니다")}
+        status={isActiveSelection ? "사용 중" : (selectedItem?.description ?? "")}
         hasSelectedResponse={Boolean(selectedItem)}
         isActiveResponse={isActiveSelection}
-        showApplyButton={Boolean(selectedItem && !isActiveSelection)}
-        onApplyAsActive={selectedItem ? () => onApplyActiveResponse(selectedItem) : undefined}
-        applyBusy={applyBusy}
       />
+      <div>
+        {!visible.length ? (
+          <p className="typo-body-2-normal text-label-neutral py-12 text-center">다른 검색어를 입력해 주세요.</p>
+        ) : (
+          <div className="border-border-enabled rounded-3 bg-background-white grid grid-cols-1 gap-y-7 border p-7 lg:grid-cols-3">
+            <ApiResponseColumn title="로컬 응답" onAdd={() => onAdd("default")} withDivider>
+              <ApiResponseRadioList items={localResponses} {...listProps} />
+            </ApiResponseColumn>
 
-      {/* Three columns */}
-      <div className="border-border-enabled rounded-3 bg-background-white flex border p-7">
-        <ApiResponseColumn title="로컬 응답" api={api} type="default" className="flex-[0_0_25%]" withDivider>
-          <ApiResponseRadioList
-            items={localResponses}
-            checkedValue={checkedValue}
-            setCheckedValue={setCheckedValue}
-            onDeletePersistedResponse={onDeletePersistedResponse}
-          />
-        </ApiResponseColumn>
+            <ApiResponseColumn title="테스트 응답" onAdd={() => onAdd("test")} withDivider>
+              <ApiResponseRadioList items={testResponses} {...listProps} />
+            </ApiResponseColumn>
 
-        <ApiResponseColumn title="테스트 응답" api={api} type="test" className="flex-[0_0_30%]" withDivider>
-          <ApiResponseRadioList
-            items={testResponses}
-            checkedValue={checkedValue}
-            setCheckedValue={setCheckedValue}
-            onDeletePersistedResponse={onDeletePersistedResponse}
-          />
-        </ApiResponseColumn>
-
-        <ApiResponseColumn title="에러 응답" api={api} type="error" className="flex-[0_0_calc(45%-32px)]">
-          <ApiResponseRadioList
-            items={errorResponses}
-            checkedValue={checkedValue}
-            setCheckedValue={setCheckedValue}
-            onDeletePersistedResponse={onDeletePersistedResponse}
-          />
-        </ApiResponseColumn>
+            <ApiResponseColumn title="에러 응답" onAdd={() => onAdd("error")}>
+              <ApiResponseRadioList items={errorResponses} {...listProps} />
+            </ApiResponseColumn>
+          </div>
+        )}
       </div>
     </div>
   );

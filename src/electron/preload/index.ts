@@ -30,7 +30,7 @@ const projects = {
   clearApiMetadataSources: (folderName: string) => ipcRenderer.invoke("project-fs:clearApiMetadataSources", folderName),
   deleteApi: (folderName: string, apiId: string) => ipcRenderer.invoke("project-fs:deleteApi", folderName, apiId),
   getResponsesStore: (folderName: string) => ipcRenderer.invoke("project-fs:getResponsesStore", folderName),
-  upsertApiResponse: (folderName: string, apiName: string, payload: { value: string | null; label: string; description: string; editorType: string; configuration: string; queryParams?: Record<string, string>; expectedUpdatedAt?: string }, target?: ApiIdentity) =>
+  upsertApiResponse: (folderName: string, apiName: string, payload: { value: string | null; label: string; description: string; editorType: string; configuration: string; queryParams?: Record<string, string>; expectedUpdatedAt?: string; allowJson5Conversion?: boolean }, target?: ApiIdentity) =>
     ipcRenderer.invoke("project-fs:upsertApiResponse", folderName, apiName, payload, target),
   deleteApiResponse: (folderName: string, apiName: string, responseValue: string, target?: ApiIdentity) => ipcRenderer.invoke("project-fs:deleteApiResponse", folderName, apiName, responseValue, target),
   getAppProxyConfig: () => ipcRenderer.invoke("project-fs:getAppProxyConfig"),

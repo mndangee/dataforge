@@ -12,7 +12,7 @@ interface ImportProjectResultModalProps {
   onOpenProject: () => void;
 }
 
-export default function ImportProjectResultModal({ isOpen, projectName, summary, onClose, onOpenProject }: ImportProjectResultModalProps) {
+export default function ImportProjectResultModal({ isOpen, projectName, summary, onClose, onOpenProject }: ImportProjectResultModalProps): React.JSX.Element {
   const fileResults = summary?.fileResults ?? [];
   const imported = fileResults.filter((item) => item.status === "imported");
   const skipped = fileResults.filter((item) => item.status === "skipped");
@@ -37,7 +37,7 @@ export default function ImportProjectResultModal({ isOpen, projectName, summary,
               : []),
             { label: "API", value: summary?.apiCount ?? 0, color: "text-[#3478F6]" },
             { label: "더미 응답", value: summary?.responseCount ?? 0, color: "text-[#16A36A]" },
-            { label: "건너뜀", value: skipped.length || summary?.skippedFileCount || 0, color: "text-[#9A6500]" },
+            { label: "건너뜀", value: fileResults.length ? skipped.length : summary?.skippedFileCount ?? 0, color: "text-[#9A6500]" },
             { label: "실패", value: failed.length, color: "text-label-negative" },
           ].map((item) => (
             <div key={item.label} className="border-border-enabled rounded-3 bg-background-white border px-4 py-4 text-center">
@@ -49,7 +49,9 @@ export default function ImportProjectResultModal({ isOpen, projectName, summary,
 
         <div className="bg-background-secondary-weak rounded-3 mt-5 px-4 py-3">
           <p className="typo-caption-1 text-label-neutral">
-            Default {summary?.defaultCount ?? 0} · Test {summary?.testCount ?? 0} · Error {summary?.errorCount ?? 0}
+            로컬 응답 {summary?.defaultCount ?? 0}개
+            {summary?.testCount ? ` · 테스트 응답 ${summary.testCount}개` : ""}
+            {summary?.errorCount ? ` · 에러 응답 ${summary.errorCount}개` : ""}
             {summary?.metadataMappedApiCount != null ? ` · API 정보 연결 ${summary.metadataMappedApiCount}` : ""}
           </p>
         </div>

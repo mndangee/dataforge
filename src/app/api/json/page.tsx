@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 // Components
+import JsonResponseEditor from "@/components/api/JsonResponseEditor";
 import Btn from "@/components/common/Btn";
 import Input from "@/components/common/Input";
 import Navigation from "@/components/shared/Navigation";
@@ -22,30 +23,6 @@ import {
 } from "@/libs/projects/store";
 import { getApiDetailHref } from "@/libs/projects/api-route";
 import type { ProjectApi } from "@/libs/projects/api-identity";
-
-function escapeHtml(value: string) {
-  return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-}
-
-function highlightJson(value: string) {
-  const escaped = escapeHtml(value);
-
-  return escaped.replace(/("(?:\\.|[^"\\])*")(\s*:)?|\b(true|false|null)\b|(-?\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b)/g, (match, stringToken, keySuffix, keywordToken, numberToken) => {
-    if (stringToken) {
-      if (keySuffix) {
-        return `<span class="text-blue-600">${stringToken}</span>${keySuffix}`;
-      }
-      return `<span class="text-green-600">${stringToken}</span>`;
-    }
-    if (keywordToken) {
-      return `<span class="text-orange-500">${keywordToken}</span>`;
-    }
-    if (numberToken) {
-      return `<span class="text-purple-600">${numberToken}</span>`;
-    }
-    return match;
-  });
-}
 
 type QueryConditionRow = { id: string; key: string; value: string };
 
@@ -170,79 +147,6 @@ function parseConfigurationJson(raw: string): ParseConfigurationResult {
   return { ok: false };
 }
 
-function EditableCodeEditor({
-  value,
-  onChange,
-  onBlurFormat,
-}: {
-  value: string;
-  onChange: (nextValue: string) => void;
-  onBlurFormat?: () => void;
-}) {
-  const lines = useMemo(() => value.split("\n"), [value]);
-
-  return (
-    <div className="rounded-4 border-border-week bg-background-white overflow-hidden border">
-      <div className="grid grid-cols-[56px_minmax(0,1fr)]">
-        <div className="bg-background-secondary-weak border-border-week typo-caption-1 text-label-assistant border-r px-4 py-5 text-right">
-          {lines.map((_, index) => (
-            <div key={index}>{index + 1}</div>
-          ))}
-        </div>
-        <div className="relative min-h-[420px]">
-          <pre
-            className="typo-body-2-normal pointer-events-none min-h-[420px] overflow-auto p-5 font-mono leading-6 break-words whitespace-pre-wrap"
-            dangerouslySetInnerHTML={{ __html: `${highlightJson(value)}\n` }}
-          />
-          <textarea
-            className="typo-body-2-normal caret-label-normal absolute inset-0 min-h-[420px] w-full resize-none bg-transparent p-5 font-mono leading-6 text-transparent outline-none"
-            value={value}
-            onChange={(event) => onChange(event.target.value)}
-            onBlur={() => onBlurFormat?.()}
-            onKeyDown={(event) => {
-              if (event.key !== "Tab") return;
-
-              event.preventDefault();
-
-              const target = event.currentTarget;
-              const start = target.selectionStart;
-              const end = target.selectionEnd;
-
-              if (event.shiftKey) {
-                const removableStart = Math.max(0, start - 4);
-                const removableText = value.slice(removableStart, start);
-
-                if (removableText === "    ") {
-                  const nextValue = `${value.slice(0, removableStart)}${value.slice(end)}`;
-
-                  onChange(nextValue);
-
-                  requestAnimationFrame(() => {
-                    target.selectionStart = removableStart;
-                    target.selectionEnd = removableStart;
-                  });
-                }
-
-                return;
-              }
-
-              const nextValue = `${value.slice(0, start)}    ${value.slice(end)}`;
-
-              onChange(nextValue);
-
-              requestAnimationFrame(() => {
-                target.selectionStart = start + 4;
-                target.selectionEnd = start + 4;
-              });
-            }}
-            spellCheck={false}
-          />
-        </div>
-      </div>
-    </div>
-  );
-}
-
 export default function ApiJsonPage({ api }: { api: ProjectApi }): React.JSX.Element {
   const { project, endpoint } = api;
   const detailHref = getApiDetailHref(project.id, endpoint);
@@ -254,15 +158,21 @@ export default function ApiJsonPage({ api }: { api: ProjectApi }): React.JSX.Ele
   const draftId = searchParams?.get("draftId") ?? null;
   const isNewState = editorState === "new";
   const importedDraft = isNewState ? readApiResponseEditorDraft(draftId) : null;
+  // 새 응답의 본문만 초기화한다. 원본의 저장 ID와 쿼리 조건은 넘기지 않는다.
+  const [copiedJson] = useState(() => {
+    const sourceValue = isNewState && searchParams?.get("copyFrom");
+    const source = sourceValue ? getApiResponseItem(api, sourceValue) : null;
+    return source?.type === "local" ? source.configuration : undefined;
+  });
   const selectedResponse = isNewState ? null : getApiResponseItem(api, responseValue);
   const savedRowRef = useRef({ value: isNewState ? null : responseValue, updatedAt: selectedResponse?.updatedAt });
   const initialResourceTitle = isNewState ? (importedDraft?.title ?? "") : ((selectedResponse?.label ?? sourceApiName) || "응답");
   const initialDescription = isNewState ? (importedDraft?.description ?? "") : (selectedResponse?.description ?? "");
   const initialConfiguration = isNewState
-    ? (importedDraft?.configuration ?? "")
+    ? (importedDraft?.configuration ?? copiedJson ?? "")
     : (selectedResponse?.configuration ?? "{}");
   const initialQueryParams = isNewState ? importedDraft?.queryParams : selectedResponse?.queryParams;
-  const initialResponseType = importedDraft?.editorType ?? sourceType;
+  const initialResponseType = importedDraft?.editorType ?? (selectedResponse?.type === "local" ? "default" : selectedResponse?.type) ?? sourceType;
   const [resourceTitle, setResourceTitle] = useState(initialResourceTitle);
   const [description, setDescription] = useState(initialDescription);
   const [configuration, setConfiguration] = useState(initialConfiguration);
@@ -271,11 +181,12 @@ export default function ApiJsonPage({ api }: { api: ProjectApi }): React.JSX.Ele
   const [responseType, setResponseType] = useState<(typeof API_RESPONSE_TYPE_OPTIONS)[number]>(
     API_RESPONSE_TYPE_OPTIONS.find((option) => option.type === initialResponseType) ?? API_RESPONSE_TYPE_OPTIONS[0],
   );
-  const [noticeOpen, setNoticeOpen] = useState(false);
-  const [noticeMessage, setNoticeMessage] = useState("");
-  const [noticeHref, setNoticeHref] = useState<string | null>(null);
+  const sourceFilePath = responseType.type === "default" ? selectedResponse?.sourceFilePath : undefined;
+  const [json5Action, setJson5Action] = useState<"save" | "apply" | null>(null);
+  const [noticeMessage, showNotice] = useState("");
+  const [returnAfterSave, setReturnAfterSave] = useState(false);
   const [responseOperation, setResponseOperation] = useState<"idle" | "saving" | "applying">("idle");
-  const initialEditorSnapshotRef = useRef(importedDraft
+  const initialEditorSnapshotRef = useRef(importedDraft || copiedJson !== undefined
     ? JSON.stringify({ importedDraftSaved: false, draftId })
     : JSON.stringify({
         resourceTitle: initialResourceTitle,
@@ -313,31 +224,24 @@ export default function ApiJsonPage({ api }: { api: ProjectApi }): React.JSX.Ele
       event.preventDefault();
       event.returnValue = "";
     };
+    const warnBeforeNavigate = (event: Event): void => {
+      const { proceed } = (event as CustomEvent<{ proceed: () => void }>).detail;
+      event.preventDefault();
+      pendingLeaveActionRef.current = proceed;
+      setLeaveConfirmOpen(true);
+    };
     window.addEventListener("beforeunload", warnBeforeUnload);
-    return () => window.removeEventListener("beforeunload", warnBeforeUnload);
+    window.addEventListener("dataforge-before-navigate", warnBeforeNavigate);
+    return () => {
+      window.removeEventListener("beforeunload", warnBeforeUnload);
+      window.removeEventListener("dataforge-before-navigate", warnBeforeNavigate);
+    };
   }, [hasUnsavedChanges]);
 
-  const requestLeaveEditor = (action: () => void): void => {
-    if (!hasUnsavedChanges) {
-      action();
-      return;
-    }
-    pendingLeaveActionRef.current = action;
-    setLeaveConfirmOpen(true);
-  };
-
-  const showNotice = useCallback((message: string, hrefAfterClose?: string | null) => {
-    setNoticeMessage(message);
-    setNoticeHref(hrefAfterClose ?? null);
-    setNoticeOpen(true);
-  }, []);
-
-  const closeNotice = (): void => {
-    const nav = noticeHref;
-    setNoticeOpen(false);
-    setNoticeHref(null);
-    if (nav) navigateApp(nav);
-  };
+  // 저장된 내용이 반영되어 미저장 경고가 해제된 뒤 상세로 이동한다.
+  useEffect(() => {
+    if (returnAfterSave) navigateApp(detailHref);
+  }, [returnAfterSave, detailHref]);
 
   const formatConfigurationOnEditorBlur = useCallback(() => {
     const raw = configuration.trim();
@@ -350,7 +254,7 @@ export default function ApiJsonPage({ api }: { api: ProjectApi }): React.JSX.Ele
     showNotice(JSON_FORMAT_NOTICE_MESSAGE);
   }, [configuration, showNotice]);
 
-  const saveResponseDraft = async (): Promise<{ ok: true; responseValue: string } | { ok: false }> => {
+  const saveResponseDraft = async (action: "save" | "apply", allowJson5Conversion: boolean): Promise<{ ok: true; responseValue: string } | { ok: false }> => {
     const apiKey = sourceApiName.trim();
     if (!apiKey) {
       showNotice("API 이름이 없습니다.");
@@ -375,13 +279,15 @@ export default function ApiJsonPage({ api }: { api: ProjectApi }): React.JSX.Ele
       configuration: parsedConfig.canonical,
       queryParams: parsedQueryParams.value,
       expectedUpdatedAt: savedRowRef.current.updatedAt,
+      allowJson5Conversion,
     });
     if (!result.ok) {
-      showNotice(formatSaveApiResponseUserError(result.error));
+      if (result.error === "source-confirm-json5") setJson5Action(action);
+      else showNotice(formatSaveApiResponseUserError(result.error));
       return { ok: false };
     }
     savedRowRef.current = { value: result.value, updatedAt: getApiResponseItem(api, result.value)?.updatedAt };
-    setConfiguration(parsedConfig.canonical);
+    setConfiguration((current) => current === configuration ? parsedConfig.canonical : current);
     setSavedEditorSnapshot(JSON.stringify({
       resourceTitle,
       description,
@@ -392,36 +298,24 @@ export default function ApiJsonPage({ api }: { api: ProjectApi }): React.JSX.Ele
     return { ok: true, responseValue: result.value };
   };
 
-  const saveResponse = async (): Promise<void> => {
+  const saveResponse = async (action: "save" | "apply", allowJson5Conversion = false): Promise<void> => {
     if (responseOperationRef.current) return;
     responseOperationRef.current = true;
+    setReturnAfterSave(false);
     setResponseOperation("saving");
     try {
-      const saved = await saveResponseDraft();
+      const saved = await saveResponseDraft(action, allowJson5Conversion);
       if (!saved.ok) return;
-      showNotice("저장이 완료되었습니다.", detailHref);
-    } finally {
-      responseOperationRef.current = false;
-      setResponseOperation("idle");
-    }
-  };
-
-  const applyAsResponse = async (): Promise<void> => {
-    if (responseOperationRef.current) return;
-    responseOperationRef.current = true;
-    setResponseOperation("saving");
-    try {
-      const saved = await saveResponseDraft();
-      if (!saved.ok) return;
-
-      setResponseOperation("applying");
-      const applied = await persistMockActiveApiResponse(api, saved.responseValue);
-      if (!applied.ok) {
-        showNotice(`응답은 저장했지만 사용 설정을 적용하지 못했습니다.\n\n${applied.error}`);
-        return;
+      if (action === "apply") {
+        setResponseOperation("applying");
+        const applied = await persistMockActiveApiResponse(api, saved.responseValue);
+        if (!applied.ok) {
+          showNotice(`응답은 저장했지만 사용 설정을 적용하지 못했습니다.\n\n${applied.error}`);
+          return;
+        }
+        setStoredActiveApiResponse(api, saved.responseValue);
       }
-      setStoredActiveApiResponse(api, saved.responseValue);
-      navigateApp(detailHref);
+      setReturnAfterSave(true);
     } finally {
       responseOperationRef.current = false;
       setResponseOperation("idle");
@@ -429,8 +323,25 @@ export default function ApiJsonPage({ api }: { api: ProjectApi }): React.JSX.Ele
   };
 
   return (
-    <div className="flex h-full min-h-0 w-full min-w-0 overflow-x-hidden">
-      <NoticeModal isOpen={noticeOpen} onClose={closeNotice} message={noticeMessage} anchorMain />
+    <div className="flex h-full min-h-0 w-full max-w-[100vw] min-w-0 overflow-x-hidden">
+      <NoticeModal isOpen={Boolean(noticeMessage)} onClose={() => showNotice("")} message={noticeMessage} anchorMain />
+      <ConfirmModal
+        isOpen={json5Action !== null}
+        anchorMain
+        title="원본을 표준 JSON으로 저장할까요?"
+        message={
+          <>
+            <p className="mb-3 break-all font-medium">{sourceFilePath}</p>
+            <p className="break-keep">원본의 주석과 JSON5 서식이 사라집니다. 취소하면 편집 중인 내용은 그대로 유지됩니다.</p>
+          </>
+        }
+        confirmLabel="변환 후 저장"
+        onClose={() => setJson5Action(null)}
+        onConfirm={() => {
+          setJson5Action(null);
+          return json5Action ? saveResponse(json5Action, true) : undefined;
+        }}
+      />
       <ConfirmModal
         isOpen={leaveConfirmOpen}
         anchorMain
@@ -452,28 +363,28 @@ export default function ApiJsonPage({ api }: { api: ProjectApi }): React.JSX.Ele
       <Navigation activeProjectSlug={getProjectRouteSlug(project)} api={api} editingResponses />
 
       <div id="app-main" className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[#F6F8FB]">
-        <header className="border-border-enabled bg-background-white shrink-0 border-b px-6 py-5">
-          <div className="mx-auto flex w-full max-w-[1600px] flex-col gap-3">
-            <Btn
-              appearance="text"
-              onClick={() => requestLeaveEditor(() => navigateApp(detailHref))}
-              className="typo-caption-1 text-label-assistant hover:text-label-normal w-fit text-left transition-colors"
-            >
-              API 상세 &gt; 응답 편집
-            </Btn>
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-              <h1 className="typo-title-2 text-label-normal min-w-0 break-all font-bold">{sourceApiName || "새 JSON 응답"}</h1>
-              {endpoint?.tran ? <span className="typo-body-2-normal text-label-assistant border-border-enabled min-w-0 break-all border-l pl-4">트랜 ID&nbsp;&nbsp;<strong className="text-label-neutral">{endpoint.tran}</strong></span> : null}
-              <span className={`typo-caption-1 rounded-full px-3 py-1 font-medium ${isNewState ? "bg-[#EAF2FF] text-[#3478F6]" : "bg-[#FFF4DD] text-[#9A6500]"}`}>
-                {isNewState ? "새 응답 등록" : "기존 응답 수정"}
-              </span>
+        <main className="min-h-0 min-w-0 flex-1 overflow-auto">
+          <header className="border-border-enabled bg-background-white shrink-0 border-b px-6 py-5">
+            <div className="mx-auto flex w-full max-w-[1600px] flex-col gap-3">
+              <Btn
+                appearance="text"
+                onClick={() => navigateApp(detailHref)}
+                className="typo-caption-1 text-label-assistant hover:text-label-normal w-fit text-left transition-colors"
+              >
+                ← API 상세로 돌아가기
+              </Btn>
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+                <h1 className="typo-title-2 text-label-normal min-w-0 break-all font-bold">{sourceApiName || "새 JSON 응답"}</h1>
+                {endpoint?.tran ? <span className="typo-body-2-normal text-label-assistant border-border-enabled min-w-0 break-all border-l pl-4">트랜 ID&nbsp;&nbsp;<strong className="text-label-neutral">{endpoint.tran}</strong></span> : null}
+                <span className={`typo-caption-1 rounded-full px-3 py-1 font-medium ${isNewState ? "bg-[#EAF2FF] text-[#3478F6]" : "bg-[#FFF4DD] text-[#9A6500]"}`}>
+                  {isNewState ? "새 응답 등록" : "응답 편집"}
+                </span>
+              </div>
             </div>
-          </div>
-        </header>
+          </header>
 
-        <main className="min-h-0 min-w-0 flex-1 overflow-auto p-6">
-          <div className="mx-auto grid min-h-full w-full max-w-[1600px] grid-cols-1 gap-5 xl:grid-cols-[340px_minmax(0,1fr)]">
-            <section className="rounded-4 border-border-enabled bg-background-white h-fit border p-6 xl:sticky xl:top-0">
+          <div className="mx-auto grid w-full max-w-[1640px] grid-cols-1 gap-5 p-6 xl:grid-cols-[340px_minmax(0,1fr)]">
+            <section className="rounded-4 border-border-enabled bg-background-white h-fit border p-6">
               <h2 className="typo-title-3 text-label-normal mb-6 font-bold">응답 설정</h2>
 
               <div className="space-y-5">
@@ -496,10 +407,18 @@ export default function ApiJsonPage({ api }: { api: ProjectApi }): React.JSX.Ele
                             : "border-border-enabled text-label-neutral bg-background-white hover:bg-background-secondary-weak"
                         }`}
                       >
-                        {option.type === "default" ? "Default" : option.type === "test" ? "Test" : "Error"}
+                        {option.value}
                       </button>
                     ))}
                   </div>
+                  <p className="typo-caption-1 text-label-neutral mt-3 break-keep">
+                    {sourceFilePath ? (
+                      <>
+                        JSON 본문을 수정하면 원본 파일에도 저장됩니다.
+                        <span className="mt-1 block break-all font-medium">{sourceFilePath}</span>
+                      </>
+                    ) : "이 응답은 앱에만 저장됩니다."}
+                  </p>
                 </div>
 
                 <div>
@@ -581,13 +500,13 @@ export default function ApiJsonPage({ api }: { api: ProjectApi }): React.JSX.Ele
                 </div>
               </div>
               <div className="min-h-0 flex-1">
-                <EditableCodeEditor value={configuration} onChange={setConfiguration} />
+                <JsonResponseEditor value={configuration} onChange={setConfiguration} />
               </div>
             </section>
           </div>
         </main>
 
-        <footer className="border-border-enabled bg-background-white shrink-0 border-t px-6 py-4">
+        <footer className="border-border-enabled bg-background-white shrink-0 border-t py-4 pr-[96px] pl-6">
           <div className="mx-auto flex w-full max-w-[1600px] flex-wrap items-center justify-between gap-4">
             <div className="typo-caption-1 text-label-assistant flex items-center gap-2">
               <span className={`h-2.5 w-2.5 rounded-full ${hasUnsavedChanges ? "bg-[#FFAD0D]" : "bg-[#20C77A]"}`} />
@@ -595,21 +514,21 @@ export default function ApiJsonPage({ api }: { api: ProjectApi }): React.JSX.Ele
             </div>
             <div className="flex flex-wrap items-center justify-end gap-3">
               <p className="typo-caption-1 text-label-assistant mr-2 hidden max-w-[360px] text-right 2xl:block">
-                저장은 데이터만 보관하고, 응답으로 사용하면 더미 응답 연결에 즉시 적용됩니다.
+                응답으로 사용하면 다음 요청부터 적용됩니다.
               </p>
               <Btn
                 category="secondary"
                 variant
                 width={88}
                 disabled={responseOperation !== "idle"}
-                onClick={() => requestLeaveEditor(() => navigateApp(detailHref))}
+                onClick={() => navigateApp(detailHref)}
               >
                 취소
               </Btn>
-              <Btn category="secondary" variant width={88} disabled={responseOperation !== "idle"} onClick={() => void saveResponse()}>
+              <Btn category="secondary" variant width={88} disabled={responseOperation !== "idle"} onClick={() => void saveResponse("save")}>
                 {responseOperation === "saving" ? "저장 중" : "저장"}
               </Btn>
-              <Btn category="primary" width={190} disabled={responseOperation !== "idle"} onClick={() => void applyAsResponse()}>
+              <Btn category="primary" width={190} disabled={responseOperation !== "idle"} onClick={() => void saveResponse("apply")}>
                 {responseOperation === "saving" ? "저장 중" : responseOperation === "applying" ? "적용 중" : "저장하고 응답으로 사용"}
               </Btn>
             </div>

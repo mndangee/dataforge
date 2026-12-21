@@ -37,7 +37,6 @@ mac:
     - NSMicrophoneUsageDescription: Application requests access to the device's microphone.
     - NSDocumentsFolderUsageDescription: Application requests access to the user's Documents folder.
     - NSDownloadsFolderUsageDescription: Application requests access to the user's Downloads folder.
-  # 배포: APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD, APPLE_TEAM_ID 설정 후 npm run build:mac:release
   notarize: false
 dmg:
   artifactName: DummyBridge-${version}-macos-${arch}.${ext}

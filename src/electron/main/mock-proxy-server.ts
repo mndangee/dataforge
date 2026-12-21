@@ -9,7 +9,7 @@ import { basename, join } from "node:path";
 
 import { ipcMain } from "electron";
 import { handle } from "./trusted-ipc";
-import { readRequestKeys } from "./request-tran-id";
+import { readFolderRequestBody, readRequestKeys } from "./request-tran-id";
 import type { AppProxyConfig, MockProfileType } from "@/types";
 
 import { applyFallbackSpawnFromConfig, getFallbackSpawnStatus, stopFallbackSpawn, type FallbackSpawnStatus } from "./fallback-spawn";
@@ -41,6 +41,8 @@ type StoreRow = {
   configuration: string;
   editorType: string;
   queryParams?: Record<string, string>;
+  folderCondition?: boolean;
+  folderVariant?: boolean;
 };
 
 let activeServer: LocalListener | null = null;
@@ -393,31 +395,79 @@ function queryConditionCount(row: StoreRow): number {
   return Object.entries(row.queryParams).filter(([key, value]) => key.trim() && typeof value === "string").length;
 }
 
-function rowMatchesQuery(row: StoreRow, searchParams: URLSearchParams): boolean {
+type ResponseConditions = {
+  query: URLSearchParams;
+  page: URLSearchParams;
+  body: Record<string, unknown>;
+};
+
+function rowMatchesQuery(row: StoreRow, conditions: ResponseConditions): boolean {
   if (!row.queryParams || typeof row.queryParams !== "object" || Array.isArray(row.queryParams)) return false;
   const entries = Object.entries(row.queryParams).filter(([key, value]) => key.trim() && typeof value === "string");
-  if (entries.length === 0) return false;
-  return entries.every(([key, value]) => searchParams.getAll(key.trim()).includes(value));
+  return (
+    entries.length > 0 &&
+    entries.every(([rawKey, value]) => {
+      const key = rawKey.trim();
+      if (row.folderCondition && conditions.page.has(key)) return conditions.page.getAll(key).includes(value);
+      if (conditions.query.has(key)) return conditions.query.getAll(key).includes(value);
+      if (!row.folderCondition || !Object.hasOwn(conditions.body, key)) return false;
+      const field = conditions.body[key];
+      return (typeof field === "string" || typeof field === "number" || typeof field === "boolean") && String(field) === value;
+    })
+  );
 }
 
-function mergePageQueryParams(requestParams: URLSearchParams, referer: string | string[] | undefined): URLSearchParams {
-  const merged = new URLSearchParams(requestParams);
-  const refererValue = Array.isArray(referer) ? referer[0] : referer;
-  if (!refererValue) return merged;
-
-  try {
-    const pageParams = new URL(refererValue).searchParams;
-    for (const [key, value] of pageParams) {
-      // API 요청 URL에 같은 키가 있으면 요청 URL의 값을 우선한다.
-      if (!merged.has(key)) merged.append(key, value);
-    }
-  } catch {
-    // 잘못된 Referer는 무시하고 API 요청 URL의 쿼리만 사용한다.
+function mergePageQueryParams(request: URLSearchParams, page: URLSearchParams): URLSearchParams {
+  const merged = new URLSearchParams(request);
+  for (const [key, value] of page) {
+    if (!request.has(key)) merged.append(key, value);
   }
   return merged;
 }
 
-type PickedConfiguration = { configuration: string; label?: string; value?: string; editorType: string };
+/** 원본 폴더 이름으로 상품을 고른 뒤 같은 가져오기의 공통 루트만 다음 후보로 사용한다. */
+function projectSearchGroups(projects: MockProjectFiles[], page: URL | null, conditions: ResponseConditions, savedFolder: string | undefined): MockProjectFiles[][] {
+  const folderKey = (project: MockProjectFiles): string => (project.manifest.importRoute?.directory.split("/").pop() || project.manifest.name).trim().toLowerCase();
+  const path =
+    page?.pathname
+      .replace(/\/index\.html?$/i, "/")
+      .split("/")
+      .filter(Boolean)
+      .pop() ?? "";
+  let segment = path;
+  try {
+    segment = decodeURIComponent(path);
+  } catch {
+    // 잘못 인코딩된 경로도 원문으로 비교한다.
+  }
+  const pageProduct = conditions.page.get("product")?.trim() || conditions.query.get("product")?.trim();
+  const matchesPath = segment && projects.some((project) => folderKey(project) === segment.toLowerCase());
+  const bodyProduct = typeof conditions.body.__divisionName === "string" ? conditions.body.__divisionName.trim() : "";
+  const product = pageProduct || (matchesPath ? segment : bodyProduct || (!segment.includes(".") ? segment : ""));
+  if (!product) return [projects];
+
+  const matches = projects.filter((project) => folderKey(project) === product.toLowerCase());
+  const collections = new Set(matches.flatMap(({ manifest }) => (manifest.importRoute ? [manifest.importRoute.collection] : [])));
+  if (!collections.size && matches.length) return [matches];
+  if (!projects.some(({ manifest }) => manifest.importRoute)) return [projects];
+
+  const common = projects.filter(({ manifest }) => manifest.importRoute?.directory === "" && (!collections.size || collections.has(manifest.importRoute.collection)));
+  const groups = [matches, common.filter((project) => !matches.includes(project))];
+  // 이전 버전에서 사용자가 이 트랜에 직접 지정한 폴더는 상품을 찾지 못했을 때만 사용한다.
+  if (!matches.length && savedFolder) {
+    groups.push(projects.filter((project) => !project.manifest.importRoute && basename(project.root) === savedFolder));
+  }
+  return groups.filter((group) => group.length > 0);
+}
+
+type PickedConfiguration = {
+  configuration: string;
+  label?: string;
+  value?: string;
+  editorType: string;
+  matchedFolderKey?: string;
+  fallbackFolderKeys?: string[];
+};
 type ProjectConfiguration = PickedConfiguration & { apiName: string; tranId?: string; apiSource: ApiIdentity | null };
 
 function pickProjectConfiguration(
@@ -426,7 +476,7 @@ function pickProjectConfiguration(
   key: string,
   config: AppProxyConfig,
   legacyValue: string | undefined,
-  searchParams: URLSearchParams,
+  conditions: ResponseConditions,
   activeOnly: boolean,
 ): ProjectConfiguration | null {
   const normalized = normalizeMockLookupKey(key);
@@ -440,7 +490,7 @@ function pickProjectConfiguration(
   const scoped = apiSource ? config.mockResponseValuesByApi?.[apiSource.projectId]?.[apiSource.apiId] : undefined;
   const value = scoped === undefined ? legacyValue : scoped;
   if (activeOnly && !value) return null;
-  const picked = pickConfiguration(store[storeKey], activeOnly ? value : undefined, searchParams, activeOnly);
+  const picked = pickConfiguration(store[storeKey], activeOnly ? value : undefined, conditions, activeOnly);
   return picked && { ...picked, apiName: endpoint?.name ?? storeKey, tranId: endpoint?.tran.trim(), apiSource };
 }
 
@@ -470,7 +520,7 @@ function selectedFolderForLookup(config: AppProxyConfig, projects: MockProjectFi
   return undefined;
 }
 
-function pickConfiguration(rows: StoreRow[] | undefined, responseValue: string | null | undefined, searchParams: URLSearchParams, activeOnly = false): PickedConfiguration | null {
+function pickConfiguration(rows: StoreRow[] | undefined, responseValue: string | null | undefined, conditions: ResponseConditions, activeOnly = false): PickedConfiguration | null {
   if (!rows?.length) return null;
 
   const activeRow = responseValue ? rows.find((row) => (row.value ?? "").trim() === responseValue) : undefined;
@@ -490,7 +540,7 @@ function pickConfiguration(rows: StoreRow[] | undefined, responseValue: string |
 
   const matched = rows
     .map((row, index) => ({ row, index }))
-    .filter(({ row }) => rowMatchesQuery(row, searchParams))
+    .filter(({ row }) => rowMatchesQuery(row, conditions))
     .sort((a, b) => {
       if (activeRow) {
         if (a.row === activeRow) return -1;
@@ -500,11 +550,14 @@ function pickConfiguration(rows: StoreRow[] | undefined, responseValue: string |
     });
   for (const { row } of matched) {
     const configuration = normalizeConfigurationForMock(row.configuration);
-    if (configuration) return { configuration, label: row.label, value: row.value, editorType: row.editorType };
+    if (configuration) {
+      const matchedFolderKey = row.folderCondition ? Object.keys(row.queryParams ?? {})[0] : undefined;
+      return { configuration, label: row.label, value: row.value, editorType: row.editorType, matchedFolderKey };
+    }
   }
 
-  // 조건부 응답은 조건이 맞지 않을 때 활성/기본 폴백 후보로 사용하지 않습니다.
-  const fallbackRows = rows.filter((row) => queryConditionCount(row) === 0);
+  // 파일의 로컬 분류와 자동 선택을 분리한다. 트랜 폴더의 변형 파일은 직접 선택할 때만 사용한다.
+  const fallbackRows = rows.filter((row) => queryConditionCount(row) === 0 && !row.folderVariant);
   if (fallbackRows.length === 0) return null;
   if (responseValue) {
     const byValue = fallbackRows.find((r) => (r.value ?? "").trim() === responseValue);
@@ -516,7 +569,9 @@ function pickConfiguration(rows: StoreRow[] | undefined, responseValue: string |
   const fallback = def ?? fallbackRows[0];
   if (!fallback) return null;
   const configuration = normalizeConfigurationForMock(fallback.configuration);
-  return configuration ? { configuration, label: fallback.label, value: fallback.value, editorType: fallback.editorType } : null;
+  if (!configuration) return null;
+  const fallbackFolderKeys = rows.flatMap((row) => row.folderCondition ? Object.keys(row.queryParams ?? {}) : []);
+  return { configuration, label: fallback.label, value: fallback.value, editorType: fallback.editorType, fallbackFolderKeys };
 }
 
 /** `tran`·스토어 키(`name`)·URL 조각 비교용 */
@@ -558,7 +613,7 @@ function expandMockPathKeys(pathKey: string, tranAliases?: Record<string, string
  * `responses-store.json`의 `byApiName` 키를 찾아 설정 응답 JSON을 반환.
  * metadata 동기화 후 스토어 키가 영문키만 있어도, 트랜 ID로 호출되면 index에서 매핑한다.
  */
-async function findProjectResponse(project: MockProjectFiles, pathKey: string, config: AppProxyConfig, searchParams: URLSearchParams): Promise<ProjectConfiguration | null> {
+async function findProjectResponse(project: MockProjectFiles, pathKey: string, config: AppProxyConfig, conditions: ResponseConditions): Promise<ProjectConfiguration | null> {
   const variants = expandMockPathKeys(pathKey, config.mockTranAliases);
   const normalized = new Set([...variants].map(normalizeMockLookupKey));
   const keys = new Set(variants);
@@ -577,7 +632,7 @@ async function findProjectResponse(project: MockProjectFiles, pathKey: string, c
   const hasSelections = legacyValue || (project.manifest && config.mockResponseValuesByApi?.[project.manifest.id]);
   for (const activeOnly of hasSelections ? [true, false] : [false]) {
     for (const key of keys) {
-      const picked = pickProjectConfiguration(project, byApiName, key, config, legacyValue, searchParams, activeOnly);
+      const picked = pickProjectConfiguration(project, byApiName, key, config, legacyValue, conditions, activeOnly);
       if (picked) return picked;
     }
   }
@@ -634,7 +689,9 @@ async function handleMockRequest(req: http.IncomingMessage, res: http.ServerResp
   if (body === null) return;
 
   const url = URL.parse(req.url ?? "/", "http://127.0.0.1");
-  const searchParams = mergePageQueryParams(url?.searchParams ?? new URLSearchParams(), req.headers.referer);
+  const page = req.headers.referer ? URL.parse(req.headers.referer) : null;
+  const pageParams = page?.searchParams ?? new URLSearchParams();
+  const searchParams = mergePageQueryParams(url?.searchParams ?? new URLSearchParams(), pageParams);
 
   if (req.method === "OPTIONS") {
     res.writeHead(204, cors);
@@ -657,33 +714,44 @@ async function handleMockRequest(req: http.IncomingMessage, res: http.ServerResp
 
   const savedFolder = selectedFolderForLookup(diskCfg, allProjects, lookupKey);
   const preferredName = savedFolder ?? diskCfg.proxyServer.servingFolderName;
-  const preferred = preferredName
-    ? (allProjects.find((project) => basename(project.root) === preferredName) ??
-      allProjects.find((project) => normalizeMockLookupKey(basename(project.root)) === normalizeMockLookupKey(preferredName)))
-    : undefined;
-  let pickedConfig = preferred ? await findProjectResponse(preferred, lookupKey, diskCfg, searchParams) : null;
+  const conditions: ResponseConditions = {
+    query: searchParams,
+    page: pageParams,
+    body: readFolderRequestBody(rawBody, req.headers["content-type"]),
+  };
+  let pickedConfig: ProjectConfiguration | null = null;
+  const groups = projectSearchGroups(allProjects, page, conditions, savedFolder);
+  for (const group of groups) {
+    const preferred = preferredName
+      ? (group.find((project) => basename(project.root) === preferredName) ??
+        group.find((project) => normalizeMockLookupKey(basename(project.root)) === normalizeMockLookupKey(preferredName)))
+      : undefined;
+    if (preferred) {
+      pickedConfig = await findProjectResponse(preferred, lookupKey, diskCfg, conditions);
+      if (pickedConfig) break;
+    }
 
-  // 트랜에 고른 폴더에서 조건에 맞는 응답이 없으면 기존 외부 응답/실제 서버로 전달한다.
-  const selectedApiExists =
-    !pickedConfig &&
-    savedFolder &&
-    preferred &&
-    [...expandMockPathKeys(lookupKey, tranAliases)].some((variant) => {
-      const key = transactionKey(variant);
-      return preferred.apis.some((api) => key === transactionKey(api.tran) || key === transactionKey(api.name));
-    });
-  if (!pickedConfig && !selectedApiExists) {
+    // 트랜에 고른 폴더에서 조건에 맞는 응답이 없으면 기존 외부 응답/실제 서버로 전달한다.
+    const selectedApiExists =
+      savedFolder &&
+      preferred &&
+      [...expandMockPathKeys(lookupKey, tranAliases)].some((variant) => {
+        const key = transactionKey(variant);
+        return preferred.apis.some((api) => key === transactionKey(api.tran) || key === transactionKey(api.name));
+      });
+    if (selectedApiExists) continue;
     const matches = await Promise.all(
-      allProjects
+      group
         .filter((project) => project !== preferred)
         .map(async (project) => {
-          const config = await findProjectResponse(project, lookupKey, diskCfg, searchParams);
+          const config = await findProjectResponse(project, lookupKey, diskCfg, conditions);
           return config ? { project, config } : null;
         }),
     );
     const candidates = matches.filter((match) => match !== null);
     if (candidates.length === 1) {
       pickedConfig = candidates[0].config;
+      break;
     } else if (candidates.length > 1) {
       const folders = candidates.map(({ project }) => ({
         folderName: basename(project.root),
@@ -698,6 +766,17 @@ async function handleMockRequest(req: http.IncomingMessage, res: http.ServerResp
       });
       res.end("multiple dummy folders contain this transaction");
       return;
+    }
+  }
+  // 상품의 자동 기본값보다 같은 가져오기 루트의 일치하는 조건 파일을 우선한다.
+  // 수동 선택과 상품 조건이 이미 일치한 경우에는 이 경로를 타지 않는다.
+  if (pickedConfig?.fallbackFolderKeys && groups.length > 1) {
+    const route = groups[0].find((project) => project.manifest.id === pickedConfig?.apiSource?.projectId)?.manifest.importRoute;
+    const common = route?.directory && groups[1].find(({ manifest }) => manifest.importRoute?.directory === "" && manifest.importRoute.collection === route.collection);
+    if (common) {
+      const matched = await findProjectResponse(common, lookupKey, diskCfg, conditions);
+      const keys = pickedConfig.fallbackFolderKeys;
+      if (matched?.matchedFolderKey && (!keys.length || keys.includes(matched.matchedFolderKey))) pickedConfig = matched;
     }
   }
   let rawConfig: string | null = pickedConfig?.configuration ?? null;
