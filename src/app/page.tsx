@@ -1,7 +1,7 @@
 "use client";
 
 // React
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 // Components
 import Header from "@/components/shared/Header";
@@ -36,8 +36,9 @@ import type { Project } from "@/types";
 
 type HomeProxyConnectionState = "disconnected" | "connected" | "attention";
 
-export default function HomePage() {
+export default function HomePage(): React.JSX.Element {
   const [projects, setProjects] = useState<Project[]>([]);
+  const [folderQuery, setFolderQuery] = useState("");
   const [projectsHydrated, setProjectsHydrated] = useState(false);
   const [projectTab, setProjectTab] = useState<ProjectTabValue>(() => readHomeProjectTabFromUrl());
   const [importModal, setImportModal] = useState<{ open: boolean; message: string }>({ open: false, message: "" });
@@ -70,7 +71,7 @@ export default function HomePage() {
   const showProjectTabs = projects.some((p) => p.isFavorite);
   /** 탭을 숨길 땐 항상 전체 목록(즐겨찾기만 보기 상태로 비어 보이지 않도록) */
   const tabForList = showProjectTabs ? projectTab : "all";
-  const visibleProjects = tabForList === "favorites" ? projects.filter((p) => p.isFavorite) : projects;
+  const visibleProjects = useMemo(() => tabForList === "favorites" ? projects.filter((p) => p.isFavorite) : projects, [projects, tabForList]);
 
   useEffect(() => {
     if (projectsHydrated && !showProjectTabs && projectTab !== "all") setProjectTab("all");
@@ -125,6 +126,8 @@ export default function HomePage() {
           }
 
           refreshProjects();
+          setProjectTab("all");
+          setFolderQuery("");
           const summary = imported.summary ?? analysis;
           const importedProjectCount = imported.projects.length;
           setImportComplete({
@@ -173,7 +176,7 @@ export default function HomePage() {
 
   useEffect(() => {
     refreshProjects();
-    const onChange = () => refreshProjects();
+    const onChange = (): void => refreshProjects();
     window.addEventListener(PROJECTS_CHANGED_EVENT, onChange);
     return () => window.removeEventListener(PROJECTS_CHANGED_EVENT, onChange);
   }, [refreshProjects]);
@@ -207,9 +210,10 @@ export default function HomePage() {
             aria-valuemin={0}
             aria-valuemax={100}
             aria-valuenow={importProgress?.percent ?? 0}
+            aria-valuetext={`${importProgress?.percent ?? 0}% ${importProgress?.label ?? ""}`}
           >
             <div
-              className="h-full rounded-full bg-[#3478F6] transition-[width] duration-300 ease-out"
+              className="h-full rounded-full bg-[#3478F6] transition-[width] duration-100 ease-out"
               style={{ width: `${importProgress?.percent ?? 0}%` }}
             />
           </div>
@@ -286,7 +290,15 @@ export default function HomePage() {
                   </Btn>
                 </div>
               </div>
-              {projectsHydrated && <ProjectsList projects={visibleProjects} onProjectsChange={refreshProjects} />}
+              {projectsHydrated && (
+                <ProjectsList
+                  projects={visibleProjects}
+                  query={folderQuery}
+                  onQueryChange={setFolderQuery}
+                  onSearchAll={tabForList === "favorites" ? () => setProjectTab("all") : undefined}
+                  onProjectsChange={refreshProjects}
+                />
+              )}
             </div>
           </div>
         </div>

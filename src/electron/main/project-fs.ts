@@ -5,13 +5,15 @@ import { createHash, randomUUID } from "crypto";
 import type { Dirent } from "fs";
 import { promises as fs } from "fs";
 import { tmpdir } from "os";
+import JSON5 from "json5";
 import { basename, dirname, join, relative, sep } from "path";
 
 import { checkEntry, checkProjectLayout, copyImportTree, importJournal, isSafeProjectFolderName, parseImportJournal, type ApiImportJournal } from "./project-paths";
 import { handle } from "./trusted-ipc";
+import { folderJson, MAX_IMPORT_JSON_BYTES, saveFolderJson, SourceError, validFolderJsonPath, type FolderJson } from "./folder-json";
 import { app, BrowserWindow, dialog, ipcMain } from "electron";
 
-import type { AppProxyConfig, AppProxyInterceptGatewayConfig, LinkedClientEntry, MockProfileType } from "@/types";
+import type { AppProxyConfig, AppProxyInterceptGatewayConfig, LinkedClientEntry, MockProfileType, Project } from "@/types";
 import {
   buildTransactionMetadataLookup,
   findMetadataForApi,
@@ -161,6 +163,7 @@ export interface ProjectManifest {
   folderName: string;
   linkedClients?: LinkedClientEntry[];
   apiMetadataSources?: string[];
+  importRoute?: Project["importRoute"];
 }
 
 function slugify(name: string): string {
@@ -296,7 +299,11 @@ function manifestFromJsonFilePayload(data: unknown): ProjectManifest | null {
   const apiMetadataSources = Array.isArray(d.apiMetadataSources)
     ? [...new Set(d.apiMetadataSources.filter((value): value is string => typeof value === "string").map((value) => value.trim()).filter(Boolean))]
     : [];
+  const route = d.importRoute as Partial<NonNullable<ProjectManifest["importRoute"]>> | null;
   const base: ProjectManifest = {
+    ...(route && typeof route.collection === "string" && route.collection && typeof route.directory === "string"
+      ? { importRoute: { collection: route.collection, directory: route.directory, rootName: typeof route.rootName === "string" ? route.rootName : undefined } }
+      : {}),
     version: PROJECT_MANIFEST_VERSION,
     id: d.id,
     name: d.name,
@@ -908,6 +915,9 @@ type ApiResponseRowDisk = {
   editorType: "default" | "test" | "error";
   configuration: string;
   queryParams?: Record<string, string>;
+  folderCondition?: boolean;
+  folderVariant?: boolean;
+  folderFile?: FolderJson | null;
   source?: { type: "server-dump" | "json-file"; id: string; fileName: string; contentHash?: string };
   createdAt: string;
   updatedAt: string;
@@ -1068,9 +1078,10 @@ async function recoverJournal(projectRoot: string): Promise<void> {
 
 async function commitApiImportTransaction(
   projectRoot: string,
-  items: StoredApiEntry[],
+  items: StoredApiEntry[] | null,
   byApiName: Record<string, ApiResponseRowDisk[]>,
   manifest: ProjectManifest,
+  replaceSource?: () => Promise<void>,
 ): Promise<void> {
   await recoverInterruptedApiImport(projectRoot);
   await fs.mkdir(join(projectRoot, "apis"), { recursive: true });
@@ -1078,7 +1089,7 @@ async function commitApiImportTransaction(
   const transactionDir = join(projectRoot, directory);
   await fs.mkdir(transactionDir, { mode: 0o700 });
   const payloads = [
-    { relativePath: join("apis", "index.json"), backupName: "index.backup.json", nextName: "index.next.json", content: serializeApisIndex(items) },
+    { relativePath: join("apis", "index.json"), backupName: "index.backup.json", nextName: "index.next.json", content: items ? serializeApisIndex(items) : null },
     {
       relativePath: join("apis", "responses-store.json"),
       backupName: "responses.backup.json",
@@ -1099,15 +1110,16 @@ async function commitApiImportTransaction(
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
         existed = false;
       }
-      await fs.writeFile(join(transactionDir, payload.nextName), payload.content, "utf-8");
+      if (payload.content !== null) await fs.writeFile(join(transactionDir, payload.nextName), payload.content, "utf-8");
       marker.files.push({ relativePath: payload.relativePath, backupName: payload.backupName, existed });
     }
     await writeJsonAtomically(join(projectRoot, importJournal), marker);
     for (const payload of payloads) {
       const target = join(projectRoot, payload.relativePath);
-      await fs.rm(target, { force: true });
-      await fs.rename(join(transactionDir, payload.nextName), target);
+      if (payload.content !== null) await fs.rename(join(transactionDir, payload.nextName), target);
     }
+    // 원본 교체에 실패하면 아래 복구 절차에서 앱의 응답과 메타데이터도 함께 되돌린다.
+    await replaceSource?.();
     await fs.rm(join(projectRoot, importJournal), { force: true });
     await fs.rm(transactionDir, { recursive: true, force: true }).catch(() => {});
     activeApiImportTransactions.delete(projectRoot);
@@ -1161,11 +1173,21 @@ function hashJsonConfiguration(configuration: string): string {
   return createHash("sha256").update(configuration).digest("hex");
 }
 
-const MAX_IMPORT_JSON_BYTES = 10 * 1024 * 1024;
-
 type ValidatedJsonFile =
   | { ok: true; raw: string; configuration: string }
   | { ok: false; issue: string };
+
+// 일부 서버의 .json 파일에는 주석, 작은따옴표, 끝 쉼표가 있다. 파일을 실행하지 않고 데이터만 읽는다.
+function parseImportJson(raw: string): unknown {
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return JSON5.parse(raw, (_key, value: unknown) => {
+      if (typeof value === "number" && !Number.isFinite(value)) throw new Error("invalid-json-number");
+      return value;
+    });
+  }
+}
 
 async function validateImportJsonFile(filePath: string, fileLabel = basename(filePath)): Promise<ValidatedJsonFile> {
   let stat;
@@ -1186,14 +1208,15 @@ async function validateImportJsonFile(filePath: string, fileLabel = basename(fil
   }
   if (!raw.trim()) return { ok: false, issue: `${fileLabel}: 내용이 비어 있습니다.` };
   try {
-    const parsed = JSON.parse(raw) as unknown;
+    const parsed = parseImportJson(raw);
     if (parsed === null || typeof parsed !== "object") {
       return { ok: false, issue: `${fileLabel}: JSON 객체 또는 객체 배열 형식으로 저장해 주세요.` };
     }
     if (Array.isArray(parsed) && parsed.some((item) => item === null || typeof item !== "object" || Array.isArray(item))) {
       return { ok: false, issue: `${fileLabel}: 최상위 배열에는 JSON 객체만 포함할 수 있습니다.` };
     }
-    return { ok: true, raw, configuration: JSON.stringify(parsed, null, 2) };
+    const configuration = JSON.stringify(parsed, null, 2);
+    return { ok: true, raw, configuration };
   } catch {
     return { ok: false, issue: `${fileLabel}: JSON 형식이 올바르지 않습니다.` };
   }
@@ -1231,40 +1254,22 @@ function detectServerDumpFiles(fileNames: string[]): Map<string, ServerDumpFileM
   return matchingFiles / fileNames.length >= 0.7 ? parsed : null;
 }
 
-function serverDumpResponseTypeFromLabel(label: string): "default" | "test" | "error" | null {
-  const normalized = label.normalize("NFC").toLowerCase();
-  if (/(error|fail|failure|failed|에러|오류|실패)/i.test(normalized)) return "error";
-  if (/(test|testing|temp|temporary|테스트|시험|임시)/i.test(normalized)) return "test";
-  if (/(default|normal|success|기본|정상|성공)/i.test(normalized)) return "default";
-  return null;
+function serverDumpPriority(label: string): number {
+  const normalized = label.normalize("NFC");
+  if (/(error|fail|에러|오류|실패)/i.test(normalized)) return 3;
+  if (/(test|temp|테스트|시험|임시)/i.test(normalized)) return 2;
+  if (/(default|normal|success|기본|정상|성공)/i.test(normalized)) return 0;
+  return 1;
 }
 
-function serverDumpSourceIdNumber(row: ApiResponseRowDisk): number {
-  const raw = row.source?.id ?? "";
-  const parsed = Number(raw);
-  return Number.isFinite(parsed) ? parsed : Number.MAX_SAFE_INTEGER;
-}
-
-/** label 의미를 우선하고, 명시적 기본이 없으면 미분류 응답 중 가장 작은 sourceId를 기본으로 지정합니다. */
-function assignServerDumpResponseTypes(rows: ApiResponseRowDisk[]): ApiResponseRowDisk[] {
-  const ordered = [...rows].sort((a, b) => {
-    const byId = serverDumpSourceIdNumber(a) - serverDumpSourceIdNumber(b);
-    return byId !== 0 ? byId : (a.source?.fileName ?? "").localeCompare(b.source?.fileName ?? "");
-  });
-  const classified = ordered.map((row) => ({ row, inferred: serverDumpResponseTypeFromLabel(row.label) }));
-  const explicitDefaults = classified.filter((item) => item.inferred === "default");
-  const neutral = classified.filter((item) => item.inferred === null);
-  const chosenDefault = explicitDefaults[0] ?? neutral[0] ?? classified.find((item) => item.inferred !== "error") ?? classified[0];
-
-  return classified.map(({ row, inferred }) => ({
-    ...row,
-    editorType:
-      chosenDefault?.row === row
-        ? "default"
-        : inferred === "error"
-          ? "error"
-          : "test",
-  }));
+/** 모든 파일은 로컬 응답이다. 기존의 자동 선택 우선순위만 유지한다. */
+function orderServerDumpResponses(rows: ApiResponseRowDisk[]): ApiResponseRowDisk[] {
+  const ordered = [...rows].sort((a, b) =>
+    Number(a.source?.id) - Number(b.source?.id) || (a.source?.fileName ?? "").localeCompare(b.source?.fileName ?? ""),
+  );
+  if (ordered.length < 2) return ordered;
+  const first = ordered.reduce((best, row) => (serverDumpPriority(row.label) < serverDumpPriority(best.label) ? row : best));
+  return [first, ...ordered.filter((row) => row !== first)];
 }
 
 /** Default 응답이 하나뿐이면 API 설명을 응답 제목으로 사용해 목록에서 내용을 바로 알 수 있게 한다. */
@@ -1315,7 +1320,13 @@ async function collectNestedFolderJsonImports(sourceDir: string): Promise<{ fold
   return out;
 }
 
-type JsonImportFile = { absolutePath: string; fileName: string; displayPath: string };
+type JsonImportFile = {
+  absolutePath: string;
+  fileName: string;
+  displayPath: string;
+  transaction?: string;
+  condition?: { tran: string; key: string; value: string };
+};
 
 function jsonImportFile(directory: string, fileName: string, root = directory): JsonImportFile {
   const absolutePath = join(directory, fileName);
@@ -1328,46 +1339,76 @@ type JsonImportProjectGroup = {
   files: JsonImportFile[];
 };
 
-/**
- * JSON을 프로젝트 단위로 묶습니다.
- * `폴더명/폴더명.json` 하나만 있는 폴더는 별도 프로젝트를 만들지 않고 부모 프로젝트에 합칩니다.
- */
-async function collectJsonImportProjectGroups(sourceDir: string): Promise<JsonImportProjectGroup[]> {
-  const groups: JsonImportProjectGroup[] = [];
+/** 트랜 디렉터리 바로 아래의 키/값.json만 조건으로 읽고 일반 하위 폴더는 별도로 유지한다. */
+async function collectJsonImportProjectGroups(sourceDir: string, sourceName: string): Promise<JsonImportProjectGroup[]> {
+  const groups = new Map<string, JsonImportProjectGroup>();
+  const isTransaction = (name: string): boolean => /^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*$/i.test(name);
 
-  const visit = async (currentDir: string, relativePath: string, skipDirectFiles = false): Promise<void> => {
-    let entries: Dirent[];
-    try {
-      entries = await fs.readdir(currentDir, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    const files = skipDirectFiles
-      ? []
-      : (await listJsonFileNamesInDirectory(currentDir)).map((name) => jsonImportFile(currentDir, name, sourceDir));
-    const directories = entries
-      .filter((entry) => entry.isDirectory() && !entry.name.startsWith(".") && entry.name !== "node_modules")
-      .sort((a, b) => a.name.localeCompare(b.name));
-
-    for (const directory of directories) {
-      const childDirectory = join(currentDir, directory.name);
-      const childJsonNames = await listJsonFileNamesInDirectory(childDirectory);
-      const isSingleSameNameJson =
-        childJsonNames.length === 1 &&
-        childJsonNames[0].replace(/\.json$/i, "").trim().toLocaleLowerCase() === directory.name.trim().toLocaleLowerCase();
-      if (isSingleSameNameJson) {
-        files.push(jsonImportFile(childDirectory, childJsonNames[0], sourceDir));
+  async function visit(directory: string): Promise<void> {
+    const entries = await fs.readdir(directory, { withFileTypes: true });
+    const names = entries.filter((entry) => entry.isFile() && /\.json$/i.test(entry.name) && entry.name.toLowerCase() !== "project.json");
+    const parent = dirname(directory);
+    const folder = basename(directory);
+    const tran = parent === sourceDir ? sourceName : basename(parent);
+    const current = directory === sourceDir ? sourceName : folder;
+    const isCondition = directory !== sourceDir && isTransaction(tran) && folder !== "lib";
+    for (const { name } of names) {
+      const file = jsonImportFile(directory, name, sourceDir);
+      const stem = name.slice(0, -5);
+      let owner = directory;
+      if (isCondition) {
+        owner = parent === sourceDir ? sourceDir : dirname(parent);
+        file.condition = { tran, key: folder, value: stem };
+      } else if (isTransaction(current)) {
+        owner = directory === sourceDir ? directory : parent;
+        file.transaction = current;
+      } else if (directory !== sourceDir && names.length === 1 && stem.trim().toLowerCase() === folder.trim().toLowerCase()) {
+        owner = parent;
       }
-      const childRelativePath = relativePath ? join(relativePath, directory.name) : directory.name;
-      await visit(childDirectory, childRelativePath, isSingleSameNameJson);
+      const group = groups.get(owner) ?? { projectDirectory: owner, relativePath: relative(sourceDir, owner), files: [] };
+      group.files.push(file);
+      groups.set(owner, group);
     }
+    for (const entry of entries) {
+      if (entry.isDirectory() && !entry.name.startsWith(".") && entry.name !== "node_modules") await visit(join(directory, entry.name));
+    }
+  }
 
-    if (files.length > 0) groups.push({ projectDirectory: currentDir, relativePath, files });
-  };
+  await visit(sourceDir);
+  for (const group of groups.values()) {
+    // 트랜/트랜.json을 트랜.json보다 우선한다. 일반 폴더의 동명 파일은 기존 순서를 유지한다.
+    const rank = (file: JsonImportFile): number => {
+      if (file.condition) return 4;
+      if (file.transaction) return isFolderVariant(file) ? 3 : 0;
+      return dirname(file.absolutePath) === group.projectDirectory ? 1 : 2;
+    };
+    group.files.sort((a, b) => rank(a) - rank(b) || a.displayPath.localeCompare(b.displayPath));
+  }
+  return [...groups.values()].sort((a, b) => a.relativePath.localeCompare(b.relativePath));
+}
 
-  await visit(sourceDir, "");
-  groups.sort((a, b) => a.relativePath.localeCompare(b.relativePath));
-  return groups;
+function isFolderVariant(file: JsonImportFile): boolean {
+  return !!file.transaction && normalizeTranIdKey(file.transaction) !== normalizeTranIdKey(file.fileName.slice(0, -5));
+}
+
+function splitFolderImportFiles(
+  files: JsonImportFile[],
+  detectDump: boolean,
+): {
+  branchTrans: Set<string>;
+  serverDumpFiles: Map<string, ServerDumpFileMeta> | null;
+  dumpInputs: JsonImportFile[];
+  plainInputs: JsonImportFile[];
+} {
+  const branchTrans = new Set<string>();
+  for (const file of files) {
+    const tran = file.condition?.tran ?? file.transaction;
+    if (tran) branchTrans.add(normalizeTranIdKey(tran));
+  }
+  const routed = (file: JsonImportFile): boolean => Boolean(file.condition || file.transaction) || branchTrans.has(normalizeTranIdKey(file.fileName.slice(0, -5)));
+  const dumpCandidates = detectDump ? files.filter((file) => !routed(file)) : [];
+  const serverDumpFiles = detectServerDumpFiles(dumpCandidates.map((file) => file.fileName));
+  return { branchTrans, serverDumpFiles, dumpInputs: serverDumpFiles ? dumpCandidates : [], plainInputs: serverDumpFiles ? files.filter(routed) : files };
 }
 
 const MAX_INTERFACE_SCAN_FILES_PER_DIR = 120;
@@ -1432,59 +1473,61 @@ function inferInterfaceSourceScore(fileName: string, source: string): number {
 }
 
 /** 가져오기 루트·상위 폴더의 js/json/ts에서 interfaces 패턴 수집 (tranId 중복은 더 신뢰도 높은 소스 우선) */
-async function collectApiMetadataEntriesFromDirs(dirs: string[]): Promise<ApiMetadataEntry[]> {
-  const uniq = [...new Set(dirs.filter(Boolean))];
-  const pickedByTran = new Map<string, { entry: ApiMetadataEntry; score: number; order: number }>();
-  let order = 0;
+type MetadataCandidate = { entry: ApiMetadataEntry; score: number };
+type ImportMetadataCache = Map<string, MetadataCandidate[]>;
 
-  for (const dir of uniq) {
-    if (basename(dir) === "node_modules") continue;
-    let entries: Dirent[];
+async function readMetadataCandidates(dir: string): Promise<MetadataCandidate[]> {
+  const candidates: MetadataCandidate[] = [];
+  let entries: Dirent[];
+  try {
+    entries = await fs.readdir(dir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const files = entries
+    .filter((e) => e.isFile() && /\.(js|mjs|cjs|ts|json)$/i.test(e.name))
+    .map((e) => e.name)
+    .filter((n) => {
+      const low = n.toLowerCase();
+      return low !== "project.json" && low !== "package-lock.json" && low !== "package.json";
+    })
+    .sort((a, b) => a.localeCompare(b))
+    .slice(0, MAX_INTERFACE_SCAN_FILES_PER_DIR);
+
+  for (const name of files) {
+    let text: string;
     try {
-      entries = await fs.readdir(dir, { withFileTypes: true });
+      const path = join(dir, name);
+      const file = await fs.lstat(path);
+      if (!file.isFile() || file.size > MAX_IMPORT_JSON_BYTES) continue;
+      text = await fs.readFile(path, "utf-8");
     } catch {
       continue;
     }
-    const files = entries
-      .filter((e) => e.isFile() && /\.(js|mjs|cjs|ts|json)$/i.test(e.name))
-      .map((e) => e.name)
-      .filter((n) => {
-        const low = n.toLowerCase();
-        return low !== "project.json" && low !== "package-lock.json" && low !== "package.json";
-      })
-      .sort((a, b) => a.localeCompare(b))
-      .slice(0, MAX_INTERFACE_SCAN_FILES_PER_DIR);
 
-    for (const name of files) {
-      let text: string;
-      try {
-        const path = join(dir, name);
-        const file = await fs.lstat(path);
-        if (!file.isFile() || file.size > MAX_IMPORT_JSON_BYTES) continue;
-        text = await fs.readFile(path, "utf-8");
-      } catch {
-        continue;
-      }
+    const parsed = parseApiMetadataEntries(text);
+    if (parsed.length === 0) continue;
+    const sourceScore = inferInterfaceSourceScore(name, text);
+    for (const entry of parsed) candidates.push({ entry, score: sourceScore });
+  }
+  return candidates;
+}
 
-      const parsed = parseApiMetadataEntries(text);
-      if (parsed.length === 0) continue;
-      const sourceScore = inferInterfaceSourceScore(name, text);
-
-      for (const e of parsed) {
-        const n = normalizeTranIdKey(e.tranId);
-        if (!n) continue;
-        const prev = pickedByTran.get(n);
-        const nextOrder = order++;
-        if (!prev || sourceScore > prev.score || (sourceScore === prev.score && nextOrder < prev.order)) {
-          pickedByTran.set(n, { entry: e, score: sourceScore, order: nextOrder });
-        }
-      }
+async function collectApiMetadataEntriesFromDirs(dirs: string[], cache?: ImportMetadataCache): Promise<ApiMetadataEntry[]> {
+  const pickedByTran = new Map<string, MetadataCandidate & { order: number }>();
+  let order = 0;
+  for (const dir of new Set(dirs.filter(Boolean))) {
+    if (basename(dir) === "node_modules") continue;
+    const candidates = cache?.get(dir) ?? (await readMetadataCandidates(dir));
+    cache?.set(dir, candidates);
+    for (const candidate of candidates) {
+      const key = normalizeTranIdKey(candidate.entry.tranId);
+      if (!key) continue;
+      const prev = pickedByTran.get(key);
+      if (!prev || candidate.score > prev.score) pickedByTran.set(key, { ...candidate, order: order++ });
     }
   }
-
-  return [...pickedByTran.values()]
-    .sort((a, b) => a.order - b.order)
-    .map((x) => x.entry);
+  return [...pickedByTran.values()].sort((a, b) => a.order - b.order).map((x) => x.entry);
 }
 
 function pickInterfaceForFileStem(entries: ApiMetadataEntry[], fallbackApiKey: string): ApiMetadataEntry | undefined {
@@ -1821,11 +1864,18 @@ async function findChangedApiJsonImports(projectRoot: string, filePaths: string[
  */
 async function importLooseJsonFolderAsProject(
   sourceDir: string,
-  options?: { projectDisplayName?: string; interfaceSearchRoots?: string[]; files?: JsonImportFile[] },
+  options?: {
+    projectDisplayName?: string;
+    interfaceSearchRoots?: string[];
+    files?: JsonImportFile[];
+    importRoute?: ProjectManifest["importRoute"];
+    advance?: () => void;
+    metadataCache?: ImportMetadataCache;
+  },
 ): Promise<{ ok: true; project: ProjectManifest; summary: ImportSummary } | { ok: false; error: LooseJsonImportErr; validationIssues: string[]; fileResults: ImportFileResult[] }> {
   const nestedPlan = options?.files ? [] : await collectNestedFolderJsonImports(sourceDir);
   const rootFiles = options?.files ?? (await listJsonFileNamesInDirectory(sourceDir)).map((name) => jsonImportFile(sourceDir, name));
-  const rootJsonNames = rootFiles.map((file) => file.fileName);
+  const { branchTrans, serverDumpFiles, dumpInputs, plainInputs } = splitFolderImportFiles(rootFiles, nestedPlan.length === 0);
 
   const root = getProjectsRoot();
   const requestedTitle =
@@ -1840,7 +1890,7 @@ async function importLooseJsonFolderAsProject(
 
   const now = new Date().toISOString();
   const items: StoredApiEntry[] = [];
-  const byApiName: Record<string, ApiResponseRowDisk[]> = {};
+  const byApiName: Record<string, ApiResponseRowDisk[]> = Object.create(null);
   const usedApiKeys = new Set<string>();
 
   const configuredServerWorkdir = (await readAppProxyConfigDisk()).proxyServer.upstreamServerWorkdir?.trim() ?? "";
@@ -1850,8 +1900,7 @@ async function importLooseJsonFolderAsProject(
     ...(configuredServerWorkdir ? ancestorDirsScanOrderForInterfaces(configuredServerWorkdir, 5) : []),
   ];
   const interfaceScanDirs = await expandMetadataSearchDirs(interfaceScanRoots);
-  const globalMetadataLookup = buildTransactionMetadataLookup(await collectApiMetadataEntriesFromDirs(interfaceScanDirs));
-  const serverDumpFiles = nestedPlan.length === 0 ? detectServerDumpFiles(rootJsonNames) : null;
+  const globalMetadataLookup = buildTransactionMetadataLookup(await collectApiMetadataEntriesFromDirs(interfaceScanDirs, options?.metadataCache));
   let skippedFileCount = 0;
   let importedResponseCount = 0;
   let metadataMappedApiCount = 0;
@@ -1868,7 +1917,7 @@ async function importLooseJsonFolderAsProject(
     const validFileLabels: string[] = [];
     let folderMeta: { apiKey: string; tran: string; description: string; metadataMatched: boolean } | null = null;
     const sortedNames = [...fileNames].sort((a, b) => a.localeCompare(b));
-    for (const fileName of sortedNames) {
+    for (const fileName of trackFiles(sortedNames, options?.advance)) {
       const abs = join(sourceDir, subFolder, fileName);
       const validated = await validateImportJsonFile(abs, `${subFolder}/${fileName}`);
       if (!validated.ok) {
@@ -1897,6 +1946,7 @@ async function importLooseJsonFolderAsProject(
         value: val,
         label: labelStem,
         description: `파일: ${fileName}`,
+        folderFile: folderJson(`${subFolder}/${fileName}`, raw),
         editorType: "default",
         configuration,
         createdAt: fileMtimeIso,
@@ -1940,7 +1990,7 @@ async function importLooseJsonFolderAsProject(
 
   if (serverDumpFiles) {
     const grouped = new Map<string, { responses: ApiResponseRowDisk[]; files: JsonImportFile[] }>();
-    for (const file of rootFiles) {
+    for (const file of trackFiles(dumpInputs, options?.advance)) {
       const { fileName, displayPath, absolutePath: absRoot } = file;
       const meta = serverDumpFiles.get(fileName);
       if (!meta) {
@@ -1969,6 +2019,7 @@ async function importLooseJsonFolderAsProject(
         editorType: "default",
         configuration,
         source: { type: "server-dump", id: meta.sourceId, fileName },
+        folderFile: folderJson(displayPath, validated.raw),
         createdAt: fileMtimeIso,
         updatedAt: fileMtimeIso,
       };
@@ -1979,7 +2030,7 @@ async function importLooseJsonFolderAsProject(
     }
 
     for (const [tran, group] of grouped) {
-      const responses = assignServerDumpResponseTypes(group.responses);
+      const responses = orderServerDumpResponses(group.responses);
       const apiUpdatedIso = await maxPathMtimeIso(group.files.map((file) => file.absolutePath), now);
       const metadata = findMetadataForApi(globalMetadataLookup, { tran, name: tran });
       const mappedApiName = metadata?.key.trim() || tran;
@@ -2010,8 +2061,11 @@ async function importLooseJsonFolderAsProject(
     }
   }
 
-  for (const { fileName, absolutePath: absRoot, displayPath } of serverDumpFiles ? [] : rootFiles) {
-    const stemFromFile = fileName.replace(/\.json$/i, "").trim();
+  const plainApis = new Map(items.map((api) => [api.name, api]));
+  for (const file of trackFiles(plainInputs, options?.advance)) {
+    const { fileName, absolutePath: absRoot, displayPath, condition } = file;
+    const variant = isFolderVariant(file);
+    const stemFromFile = condition?.tran ?? file.transaction ?? fileName.slice(0, -5).trim();
     if (!stemFromFile || !isValidApiKey(stemFromFile)) {
       skippedFileCount += 1;
       fileResults.push({ fileName: displayPath, status: "skipped", reason: "API 이름으로 사용할 수 없는 파일명입니다." });
@@ -2027,14 +2081,20 @@ async function importLooseJsonFolderAsProject(
     }
     const { raw, configuration } = validated;
 
-    const meta = inferImportedJsonApiMeta(raw, stemFromFile, `가져온 파일: ${fileName}`, globalMetadataLookup);
+    const meta = inferImportedJsonApiMeta(
+      branchTrans.has(normalizeTranIdKey(stemFromFile)) ? "" : raw,
+      stemFromFile,
+      `가져온 파일: ${condition?.tran ?? fileName}`,
+      globalMetadataLookup,
+    );
     const apiKey = meta.apiKey;
     if (!apiKey) {
       skippedFileCount += 1;
       fileResults.push({ fileName: displayPath, status: "skipped", reason: "API 이름을 확인할 수 없습니다." });
       continue;
     }
-    if (usedApiKeys.has(apiKey)) {
+    const existing = plainApis.get(apiKey);
+    if (usedApiKeys.has(apiKey) && (!existing || normalizeTranIdKey(existing.tran) !== normalizeTranIdKey(meta.tran))) {
       skippedFileCount += 1;
       fileResults.push({ fileName: displayPath, status: "skipped", reason: `같은 API(${apiKey})가 이미 포함되어 있습니다.` });
       continue;
@@ -2042,33 +2102,46 @@ async function importLooseJsonFolderAsProject(
 
     const rootMs = await pathMtimeMs(absRoot);
     const rootMtimeIso = rootMs > 0 ? new Date(rootMs).toISOString() : now;
-    const entry: StoredApiEntry = {
-      id: randomUUID(),
-      method: "POST",
-      tran: meta.tran,
-      description: meta.description,
-      name: apiKey,
-      createdAt: now,
-      updatedAt: rootMtimeIso,
-    };
-    items.push(entry);
-    usedApiKeys.add(apiKey);
-
-    const val = `saved-${randomUUID()}`;
-    byApiName[apiKey] = [
-      {
-        id: val,
-        value: val,
-        label: meta.description.trim() || "default",
-        description: "",
-        editorType: "default",
-        configuration,
-        createdAt: rootMtimeIso,
+    if (!existing) {
+      const entry: StoredApiEntry = {
+        id: randomUUID(),
+        method: "POST",
+        tran: meta.tran,
+        description: meta.description,
+        name: apiKey,
+        createdAt: now,
         updatedAt: rootMtimeIso,
-      },
-    ];
-    if (meta.metadataMatched) metadataMappedApiCount += 1;
-    else metadataUnmappedTrans.push(meta.tran);
+      };
+      items.push(entry);
+      usedApiKeys.add(apiKey);
+      plainApis.set(apiKey, entry);
+      byApiName[apiKey] = [];
+      if (meta.metadataMatched) metadataMappedApiCount += 1;
+      else metadataUnmappedTrans.push(meta.tran);
+    } else if (rootMtimeIso > existing.updatedAt) {
+      existing.updatedAt = rootMtimeIso;
+    }
+
+    // 트랜 폴더의 추가 파일은 직접 선택할 수 있지만 기본 응답으로 자동 사용하지 않는다.
+    const rows = byApiName[apiKey];
+    const val = `saved-${randomUUID()}`;
+    rows.push({
+      id: val,
+      value: val,
+      label: condition
+        ? uniqueResponseLabelForImport(rows, `${condition.key}=${condition.value}`)
+        : existing || variant
+          ? uniqueResponseLabelForImport(rows, variant ? fileName.slice(0, -5) : relative(sourceDir, absRoot).split(sep).join("/"))
+          : meta.description.trim() || "default",
+      description: `가져온 파일: ${displayPath}`,
+      folderFile: folderJson(displayPath, raw),
+      editorType: "default",
+      ...(variant ? { folderVariant: true } : {}),
+      ...(condition ? { queryParams: { [condition.key]: condition.value }, folderCondition: true } : {}),
+      configuration,
+      createdAt: rootMtimeIso,
+      updatedAt: rootMtimeIso,
+    });
     importedResponseCount += 1;
     fileResults.push({ fileName: displayPath, status: "imported" });
   }
@@ -2083,12 +2156,13 @@ async function importLooseJsonFolderAsProject(
       ? `서버 더미 데이터에서 ${items.length}개 API · ${importedResponseCount}개 응답`
       : nestedPlan.length > 0
       ? `하위 폴더(및 루트 JSON)에서 ${items.length}개 API`
-      : `${items.length}개의 JSON 파일에서 생성`;
+      : `${importedResponseCount}개의 JSON 파일에서 생성`;
 
   const manifest: ProjectManifest = {
     version: PROJECT_MANIFEST_VERSION,
     id: randomUUID(),
     name: title,
+    ...(options?.importRoute ? { importRoute: options.importRoute } : {}),
     description: manifestDescription,
     createdAt: now,
     updatedAt: now,
@@ -2144,11 +2218,14 @@ async function importNestedJsonFoldersAsProjects(
   sourceDir: string,
   interfaceSearchRoots: string[],
   rootDisplayName?: string,
+  advance?: () => void,
 ): Promise<MultiFolderImportResult | { ok: false; error: "no-json-files"; validationIssues: string[]; fileResults: ImportFileResult[] } | null> {
-  const groups = await collectJsonImportProjectGroups(sourceDir);
+  const groups = await collectJsonImportProjectGroups(sourceDir, rootDisplayName || basename(sourceDir));
   const hasNestedJson = groups.some((group) => group.files.some((file) => dirname(file.absolutePath) !== sourceDir));
   if (!hasNestedJson) return null;
 
+  const collection = randomUUID();
+  const metadataCache: ImportMetadataCache = new Map();
   const projects: ProjectManifest[] = [];
   const summaries: ImportSummary[] = [];
   const validationIssues: string[] = [];
@@ -2161,6 +2238,9 @@ async function importNestedJsonFoldersAsProjects(
       projectDisplayName: displayName,
       interfaceSearchRoots: [sourceDir, ...interfaceSearchRoots],
       files: group.files,
+      importRoute: { collection, directory: group.relativePath.split(sep).join("/"), rootName: rootDisplayName },
+      metadataCache,
+      advance,
     });
     const details = result.ok ? result.summary : result;
     validationIssues.push(...(details.validationIssues ?? []));
@@ -2232,7 +2312,7 @@ const IMPORT_SESSION_TTL_MS = 30 * 60 * 1000;
 
 type ImportSourceRegistry = {
   version: 1;
-  sources: Record<string, { projectId: string; projectName: string }>;
+  sources: Record<string, { projectId: string; projectName: string; folderIds?: string[]; root?: string }>;
 };
 
 function getImportSourceRegistryPath(): string {
@@ -2252,7 +2332,9 @@ async function hasImportedSourceFolder(importSourcePath: string, projectName: st
   try {
     const parsed = JSON.parse(await fs.readFile(getImportSourceRegistryPath(), "utf-8")) as ImportSourceRegistry;
     const saved = parsed.sources?.[targetPath];
-    if (saved?.projectId && projectIds.has(saved.projectId)) return true;
+    if (saved && (projectIds.has(saved.projectId) || saved.folderIds?.some((id) => projectIds.has(id)))) return true;
+    const knownIds = new Set(Object.values(parsed.sources ?? {}).map((record) => record.projectId));
+    return manifests.some((manifest) => !manifest.importRoute && !knownIds.has(manifest.id) && manifest.name.trim().toLocaleLowerCase() === targetName);
   } catch {
     /* 경로 기록 도입 전 데이터는 아래 이름 비교로 확인 */
   }
@@ -2260,7 +2342,10 @@ async function hasImportedSourceFolder(importSourcePath: string, projectName: st
   return manifests.some((manifest) => manifest?.name.trim().toLocaleLowerCase() === targetName);
 }
 
-async function rememberImportedSourceFolder(importSourcePath: string, project: ProjectManifest): Promise<void> {
+async function rememberImportedSourceFolder(
+  importSourcePath: string,
+  { project, projects, summary }: { project: ProjectManifest; projects?: ProjectManifest[]; summary?: ImportSummary },
+): Promise<void> {
   const key = normalizeImportSourcePathForCompare(importSourcePath);
   let registry: ImportSourceRegistry = { version: 1, sources: {} };
   try {
@@ -2269,8 +2354,66 @@ async function rememberImportedSourceFolder(importSourcePath: string, project: P
   } catch {
     /* 최초 기록 */
   }
-  registry.sources[key] = { projectId: project.id, projectName: project.name };
-  await fs.writeFile(getImportSourceRegistryPath(), JSON.stringify(registry, null, 2), "utf-8");
+  // 일반 JSON 폴더만 원본에 쓸 수 있다. project.json으로 복원한 폴더는 연결 정보를 상속하지 않는다.
+  const folderIds = summary ? (projects ?? [project]).map((item) => item.id) : [];
+  registry.sources[key] = { projectId: project.id, projectName: project.name, folderIds, root: importSourcePath };
+  await writeJsonAtomically(getImportSourceRegistryPath(), registry);
+}
+
+// 예전 폴더는 목록을 불러올 때 묶음별 ID를 한 번만 확인한다.
+const importCollections = new Map<string, string>();
+function rememberImportCollections(projects: ProjectManifest[]): void {
+  importCollections.clear();
+  for (const project of projects) {
+    if (project.importRoute) importCollections.set(project.id, project.importRoute.collection);
+  }
+}
+
+// 원본 루트는 폴더 선택 대화상자로 등록한 경로만 사용한다. 렌더러와 가져온 프로젝트의 경로는 받지 않는다.
+async function findFolderSource(manifest: ProjectManifest): Promise<{ root: string; legacy: boolean } | null> {
+  try {
+    const registry = JSON.parse(await fs.readFile(getImportSourceRegistryPath(), "utf8")) as ImportSourceRegistry;
+    const entries = Object.entries(registry.sources);
+    const current = entries.find(([, record]) => record.folderIds?.includes(manifest.id));
+    if (current) return { root: current[1].root ?? current[0], legacy: false };
+
+    // 이전 버전은 묶음의 첫 폴더 ID만 기록했다. 같은 묶음인지 확인한 뒤 상위 경로를 공유한다.
+    if (entries.some(([, record]) => record.projectId === manifest.id && record.folderIds)) return null;
+    const old = entries.filter(([, record]) => record.folderIds === undefined);
+    if (!old.length) return null;
+    let match = old.find(([, record]) => record.projectId === manifest.id);
+    const collection = manifest.importRoute?.collection;
+    if (!match && collection) {
+      if (!importCollections.has(manifest.id)) rememberImportCollections(await listDiskProjects());
+      match = old.find(([, record]) => importCollections.get(record.projectId) === collection);
+    }
+    if (match && (collection || basename(match[0]).toLowerCase() === manifest.name.toLowerCase())) {
+      return { root: match[0], legacy: true };
+    }
+  } catch {
+    // 원본 경로를 확인할 수 없으면 다른 폴더를 추측하지 않는다.
+  }
+  return null;
+}
+
+function restoreLegacyFolderFiles(manifest: ProjectManifest, store: ApiResponsesStoreFile): void {
+  const directory = manifest.importRoute?.directory ?? "";
+  const prefix = directory ? directory + "/" : "";
+  for (const rows of Object.values(store.byApiName)) {
+    for (const row of rows) {
+      if (row.folderFile !== undefined || row.source?.type === "json-file" || row.createdAt !== row.updatedAt || !row.value?.startsWith("saved-")) continue;
+      // 구버전이 생성한 파일 정보만 사용한다. 설명을 수정한 행이나 직접 만든 테스트는 추적하지 않는다.
+      const dump = row.source?.type === "server-dump";
+      const path = dump ? prefix + row.source!.fileName
+        : row.description?.startsWith("가져온 파일: ") ? row.description.slice("가져온 파일: ".length)
+        : row.editorType === "default" && !row.description && row.label?.startsWith("가져온 파일: ") ? prefix + row.label.slice("가져온 파일: ".length)
+        : "";
+      if (!validFolderJsonPath(path) || !path.startsWith(prefix)) continue;
+      if (row.editorType !== "default" && !dump && !row.folderVariant && !row.folderCondition && row.label !== path.slice(prefix.length)) continue;
+      row.folderFile = { ...folderJson(path, row.configuration), normalized: true };
+      row.editorType = "default";
+    }
+  }
 }
 
 function getImportInterfaceSourcePath(): string {
@@ -2343,10 +2486,38 @@ function countResponseTypes(rows: ApiResponseRowDisk[]): { defaultCount: number;
   );
 }
 
+type ReportImportProgress = (percent: number, label: string) => void;
+
+function fileProgress(report: ReportImportProgress | undefined, start: number, end: number, label: string, total: number): (() => void) | undefined {
+  if (!report || !total) return;
+  let done = 0;
+  let previous = -1;
+  let sentAt = 0;
+  return () => {
+    done += 1;
+    const percent = start + Math.floor(((end - start) * done) / total);
+    const now = Date.now();
+    if (percent === previous && now - sentAt < 120 && done < total) return;
+    previous = percent;
+    sentAt = now;
+    report(percent, `${label} · ${done.toLocaleString("ko-KR")} / ${total.toLocaleString("ko-KR")}개`);
+  };
+}
+
+// continue로 건너뛴 파일도 처리한 수에 포함한다.
+function* trackFiles<T>(files: T[], advance?: () => void): Generator<T> {
+  for (const file of files) {
+    yield file;
+    advance?.();
+  }
+}
+
 async function analyzeImportDirectory(
   sourceDir: string,
   projectNameOverride?: string,
   groupFiles?: JsonImportFile[],
+  report?: ReportImportProgress,
+  advance?: () => void,
 ): Promise<Omit<ImportAnalysis, "sessionId"> | { error: string; validationIssues?: string[] }> {
   const manifestDir = groupFiles ? null : await findProjectDirWithManifest(sourceDir);
   if (manifestDir) {
@@ -2367,12 +2538,13 @@ async function analyzeImportDirectory(
 
   const nestedPlan = groupFiles ? [] : await collectNestedFolderJsonImports(sourceDir);
   const rootFiles = groupFiles ?? (await listJsonFileNamesInDirectory(sourceDir)).map((name) => jsonImportFile(sourceDir, name));
-  const rootJsonNames = rootFiles.map((file) => file.fileName);
-  const serverDumpFiles = nestedPlan.length === 0 ? detectServerDumpFiles(rootJsonNames) : null;
+  const { branchTrans, serverDumpFiles, dumpInputs, plainInputs } = splitFolderImportFiles(rootFiles, nestedPlan.length === 0);
   const projectName = projectNameOverride?.trim() || basename(sourceDir).trim() || "imported-project";
 
   if (!groupFiles) {
-    const groups = await collectJsonImportProjectGroups(sourceDir);
+    const groups = await collectJsonImportProjectGroups(sourceDir, projectName);
+    const total = groups.reduce((sum, group) => sum + group.files.length, 0);
+    advance = fileProgress(report, 12, 50, "JSON 파일 확인 중", total);
     const hasNestedJson = groups.some((group) => group.files.some((file) => dirname(file.absolutePath) !== sourceDir));
     if (hasNestedJson) {
       const childAnalyses: Array<Omit<ImportAnalysis, "sessionId">> = [];
@@ -2380,7 +2552,7 @@ async function analyzeImportDirectory(
       let skippedFileCount = 0;
       for (const group of groups) {
         const displayName = group.relativePath ? basename(group.projectDirectory) : projectName;
-        const child = await analyzeImportDirectory(group.projectDirectory, displayName, group.files);
+        const child = await analyzeImportDirectory(group.projectDirectory, displayName, group.files, report, advance);
         validationIssues.push(...(child.validationIssues ?? []));
         if ("error" in child) {
           skippedFileCount += child.validationIssues?.length ?? 0;
@@ -2407,57 +2579,30 @@ async function analyzeImportDirectory(
     }
   }
 
+  const dumpTrans = new Set<string>();
+  let dumpCount = 0;
+  const validationIssues: string[] = [];
   if (serverDumpFiles) {
-    const grouped = new Map<string, ApiResponseRowDisk[]>();
-    let skippedFileCount = 0;
-    const validationIssues: string[] = [];
-    for (const { fileName, absolutePath, displayPath } of rootFiles) {
+    for (const { fileName, absolutePath, displayPath } of trackFiles(dumpInputs, advance)) {
       const meta = serverDumpFiles.get(fileName);
       if (!meta) {
-        skippedFileCount += 1;
         validationIssues.push(`${displayPath}: 파일명에서 트랜 ID와 sourceId를 찾지 못했습니다.`);
         continue;
       }
       const validated = await validateImportJsonFile(absolutePath, displayPath);
       if (!validated.ok) {
-        skippedFileCount += 1;
         validationIssues.push(validated.issue);
         continue;
       }
-      const value = `analysis-${meta.sourceId}-${fileName}`;
-      const rows = grouped.get(meta.tran) ?? [];
-      rows.push({
-        id: value,
-        value,
-        label: meta.label,
-        description: "",
-        editorType: "default",
-        configuration: "{}",
-        source: { type: "server-dump", id: meta.sourceId, fileName },
-        createdAt: "",
-        updatedAt: "",
-      });
-      grouped.set(meta.tran, rows);
+      dumpTrans.add(meta.tran);
+      dumpCount += 1;
     }
-    const responses = [...grouped.values()].flatMap(assignServerDumpResponseTypes);
-    if (responses.length === 0) return { error: "no-json-files", validationIssues };
-    return {
-      detectedFormat: "server-dump",
-      projectName,
-      apiCount: grouped.size,
-      responseCount: responses.length,
-      ...countResponseTypes(responses),
-      skippedFileCount,
-      validationIssues,
-    };
   }
-
-  const validationIssues: string[] = [];
   let nestedResponseCount = 0;
   let nestedApiCount = 0;
   for (const item of nestedPlan) {
     let validInFolder = 0;
-    for (const fileName of item.fileNames) {
+    for (const fileName of trackFiles(item.fileNames, advance)) {
       const validated = await validateImportJsonFile(join(sourceDir, item.folderName, fileName), `${item.folderName}/${fileName}`);
       if (validated.ok) validInFolder += 1;
       else validationIssues.push(validated.issue);
@@ -2465,29 +2610,36 @@ async function analyzeImportDirectory(
     if (validInFolder > 0) nestedApiCount += 1;
     nestedResponseCount += validInFolder;
   }
+  const rootApiNames = new Set<string>();
   let validRootCount = 0;
-  for (const file of rootFiles) {
+  for (const file of trackFiles(plainInputs, advance)) {
     const validated = await validateImportJsonFile(file.absolutePath, file.displayPath);
-    if (validated.ok) validRootCount += 1;
-    else validationIssues.push(validated.issue);
+    if (validated.ok) {
+      const stem = file.condition?.tran ?? file.transaction ?? file.fileName.slice(0, -5).trim();
+      const name = inferImportedJsonApiMeta(branchTrans.has(normalizeTranIdKey(stem)) ? "" : validated.raw, stem, "").apiKey;
+      rootApiNames.add(name);
+      validRootCount += 1;
+    } else {
+      validationIssues.push(validated.issue);
+    }
   }
-  const responseCount = nestedResponseCount + validRootCount;
+  const responseCount = nestedResponseCount + validRootCount + dumpCount;
   if (responseCount === 0) return { error: "no-json-files", validationIssues };
-  const apiCount = nestedApiCount + validRootCount;
+  const apiCount = nestedApiCount + new Set([...rootApiNames, ...dumpTrans]).size;
   return {
-    detectedFormat: nestedPlan.length > 0 ? "grouped-json" : "plain-json",
+    detectedFormat: serverDumpFiles ? "server-dump" : nestedPlan.length > 0 ? "grouped-json" : "plain-json",
     projectName,
     apiCount,
     responseCount,
-    defaultCount: apiCount,
-    testCount: Math.max(0, responseCount - apiCount),
+    defaultCount: responseCount,
+    testCount: 0,
     errorCount: 0,
     skippedFileCount: validationIssues.length,
     validationIssues,
   };
 }
 
-async function prepareImportPlan(picked: string, interfaceSearchRoots: string[]): Promise<ImportPlan | { error: string; validationIssues?: string[] }> {
+async function prepareImportPlan(picked: string, interfaceSearchRoots: string[], report?: ReportImportProgress): Promise<ImportPlan | { error: string; validationIssues?: string[] }> {
   const snapshotRoot = join(tmpdir(), `df-import-plan-${randomUUID()}`);
   try {
     await fs.mkdir(snapshotRoot, { mode: 0o700 });
@@ -2497,7 +2649,15 @@ async function prepareImportPlan(picked: string, interfaceSearchRoots: string[])
     const stat = await fs.lstat(picked);
     if (stat.isDirectory()) {
       sourcePath = join(snapshotRoot, "source");
-      await copyImportTree(picked, sourcePath);
+      let files = 0;
+      let lastReport = 0;
+      await copyImportTree(picked, sourcePath, () => {
+        files += 1;
+        const now = Date.now();
+        if (now - lastReport < 120) return;
+        report?.(8, `파일 준비 중 · ${files.toLocaleString("ko-KR")}개 발견`);
+        lastReport = now;
+      });
       projectNameOverride = basename(picked).trim() || undefined;
     } else if (stat.isFile() && picked.toLowerCase().endsWith(".json")) {
       if (basename(picked).toLowerCase() === "project.json") {
@@ -2517,7 +2677,8 @@ async function prepareImportPlan(picked: string, interfaceSearchRoots: string[])
     let analysis: Omit<ImportAnalysis, "sessionId"> | { error: string };
     const sourceStat = await fs.stat(sourcePath);
     if (sourceStat.isDirectory()) {
-      analysis = await analyzeImportDirectory(sourcePath, projectNameOverride);
+      report?.(12, "폴더 구조를 확인하고 있습니다.");
+      analysis = await analyzeImportDirectory(sourcePath, projectNameOverride, undefined, report);
     } else {
       const parsed = JSON.parse(await fs.readFile(sourcePath, "utf-8")) as unknown;
       const manifest = manifestFromJsonFilePayload(parsed);
@@ -2888,6 +3049,7 @@ export function registerProjectFsIpc(): void {
       projects.push({ ...manifest, folderName });
     }
 
+    rememberImportCollections(projects);
     projects.sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
     return projects;
   });
@@ -2971,7 +3133,11 @@ export function registerProjectFsIpc(): void {
     picked: string,
     interfaceSearchRoots: string[] = [],
     projectDisplayNameOverride?: string,
-  ) => {
+    advance?: () => void,
+  ): Promise<
+    | { ok: true; project: ProjectManifest; projects?: ProjectManifest[]; summary?: ImportSummary }
+    | { ok: false; error: string; validationIssues?: string[]; fileResults?: ImportFileResult[] }
+  > => {
     await ensureProjectsRoot();
     let srcDir = picked;
     let cleanupTmp: string | null = null;
@@ -3023,6 +3189,7 @@ export function registerProjectFsIpc(): void {
             srcDir,
             interfaceSearchRoots,
             projectDisplayNameOverride?.trim() || basename(srcDir).trim() || undefined,
+            advance,
           );
           if (split) {
             if (cleanupTmp) await fs.rm(cleanupTmp, { recursive: true, force: true }).catch(() => {});
@@ -3031,6 +3198,7 @@ export function registerProjectFsIpc(): void {
           const loose = await importLooseJsonFolderAsProject(srcDir, {
             projectDisplayName: projectDisplayNameOverride?.trim() || basename(srcDir).trim() || undefined,
             interfaceSearchRoots,
+            advance,
           });
           if (loose.ok) {
             if (cleanupTmp) await fs.rm(cleanupTmp, { recursive: true, force: true }).catch(() => {});
@@ -3058,6 +3226,13 @@ export function registerProjectFsIpc(): void {
     const folderName = await uniqueFolderName(root, slugify(incoming.folderName || incoming.name));
     const dest = join(root, folderName);
     await copyImportTree(srcDir, dest);
+    // 복사된 작업 공간이 원래 사용자의 파일 연결을 상속하지 않도록 한다.
+    const copied = await readApiResponsesStore(dest);
+    const copiedRows = Object.values(copied.byApiName).flat();
+    if (copiedRows.some((row) => row.folderFile)) {
+      for (const row of copiedRows) delete row.folderFile;
+      await writeApiResponsesStore(dest, copied.byApiName);
+    }
 
     const now = new Date().toISOString();
     const imported: ProjectManifest = {
@@ -3082,18 +3257,18 @@ export function registerProjectFsIpc(): void {
       if (!event.sender.isDestroyed()) event.sender.send("project-fs:importProgress", { percent, label });
     };
     clearExpiredImportSessions();
-    reportProgress(5, "가져올 데이터를 선택해 주세요.");
+    reportProgress(3, "가져올 데이터를 선택해 주세요.");
     const picked = await pickImportSourcePath();
     if (!picked) return { ok: false as const, error: "cancelled" };
-    reportProgress(15, "선택한 폴더를 확인하고 있습니다.");
+    reportProgress(4, "선택한 폴더를 확인하고 있습니다.");
     const importSourcePath = await fs.realpath(picked).catch(() => picked);
     if (await hasImportedSourceFolder(importSourcePath, basename(picked))) {
       return { ok: false as const, error: "duplicate-source-folder" };
     }
-    reportProgress(25, "API 정보와 JSON 파일을 찾고 있습니다.");
+    reportProgress(6, "API 정보와 JSON 파일을 찾고 있습니다.");
     const interfaceSearchRoots = await resolveImportInterfaceSearchRoots(picked);
-    reportProgress(35, "가져올 데이터를 안전하게 준비하고 있습니다.");
-    const plan = await prepareImportPlan(picked, interfaceSearchRoots);
+    reportProgress(8, "가져올 데이터를 안전하게 준비하고 있습니다.");
+    const plan = await prepareImportPlan(picked, interfaceSearchRoots, reportProgress);
     if ("error" in plan) return { ok: false as const, error: plan.error, validationIssues: plan.validationIssues };
     if (plan.importSourcePath && await hasImportedSourceFolder(plan.importSourcePath, plan.analysis.projectName)) {
       await fs.rm(plan.snapshotRoot, { recursive: true, force: true }).catch(() => {});
@@ -3101,7 +3276,7 @@ export function registerProjectFsIpc(): void {
     }
     const sessionId = randomUUID();
     pendingImportSessions.set(sessionId, { plan, createdAt: Date.now() });
-    reportProgress(55, `${plan.analysis.responseCount}개 응답을 확인했습니다.`);
+    reportProgress(51, `${plan.analysis.responseCount}개 응답을 확인했습니다.`);
     return { ok: true as const, analysis: { sessionId, ...plan.analysis } satisfies ImportAnalysis };
   });
 
@@ -3115,18 +3290,21 @@ export function registerProjectFsIpc(): void {
     if (!session) return { ok: false as const, error: "import-session-not-found" };
     pendingImportSessions.delete(id);
     try {
-      reportProgress(65, "더미 폴더와 API를 생성하고 있습니다.");
+      reportProgress(52, "더미 폴더와 API를 생성하고 있습니다.");
+      const { responseCount, skippedFileCount } = session.plan.analysis;
       const result = await importPickedSource(
         session.plan.sourcePath,
         session.plan.interfaceSearchRoots,
         session.plan.analysis.projectName,
+        fileProgress(reportProgress, 52, 97, "더미 응답 처리 중", responseCount + skippedFileCount),
       );
-      reportProgress(88, "가져온 응답을 저장하고 있습니다.");
-      if (result.ok && session.plan.importSourcePath) {
-        await rememberImportedSourceFolder(session.plan.importSourcePath, result.project);
+      if (!result.ok) return result;
+      reportProgress(98, "가져온 폴더를 정리하고 있습니다.");
+      if (session.plan.importSourcePath) {
+        await rememberImportedSourceFolder(session.plan.importSourcePath, result);
       }
       reportProgress(100, "더미 데이터 가져오기가 완료되었습니다.");
-      if (result.ok && !("summary" in result)) return { ...result, summary: session.plan.analysis };
+      if (!("summary" in result)) return { ...result, summary: session.plan.analysis };
       return result;
     } finally {
       await fs.rm(session.plan.snapshotRoot, { recursive: true, force: true }).catch(() => {});
@@ -3149,7 +3327,9 @@ export function registerProjectFsIpc(): void {
     const plan = await prepareImportPlan(picked, roots);
     if ("error" in plan) return { ok: false as const, ...plan };
     try {
-      return await importPickedSource(plan.sourcePath, roots, plan.analysis.projectName);
+      const result = await importPickedSource(plan.sourcePath, roots, plan.analysis.projectName);
+      if (result.ok && plan.importSourcePath) await rememberImportedSourceFolder(plan.importSourcePath, result);
+      return result;
     } finally {
       await fs.rm(plan.snapshotRoot, { recursive: true, force: true });
     }
@@ -3429,10 +3609,12 @@ export function registerProjectFsIpc(): void {
     }
     const root = getProjectsRoot();
     const projectRoot = join(root, fname);
-    if (!(await readManifest(projectRoot))) {
-      return { version: API_RESPONSES_STORE_VERSION, byApiName: {} };
-    }
-    return readResponsesStoreFromDisk(await describeResponseStore(projectRoot));
+    const manifest = await readManifest(projectRoot);
+    if (!manifest) return { version: API_RESPONSES_STORE_VERSION, byApiName: {} };
+    const store = await readResponsesStoreFromDisk(await describeResponseStore(projectRoot));
+    const needsLegacyLookup = Object.values(store.byApiName).some((rows) => rows.some((row) => row.folderFile === undefined));
+    if (needsLegacyLookup && (await findFolderSource(manifest))?.legacy) restoreLegacyFolderFiles(manifest, store);
+    return store;
   });
 
   handle("project-fs:upsertApiResponse", async (_e, folderName: unknown, apiName: unknown, payload: unknown, target: unknown) => {
@@ -3461,10 +3643,13 @@ export function registerProjectFsIpc(): void {
     }
 
     const store = await readApiResponsesStore(projectRoot);
+    const source = existingValue && target ? await findFolderSource(manifest) : null;
+    if (source?.legacy) restoreLegacyFolderFiles(manifest, store);
     const list = [...(store.byApiName[api] ?? [])];
+    const index = list.findIndex((row) => row.value === existingValue);
+    const previous = list[index];
     if (existingValue && expectedUpdatedAt) {
-      const current = list.find((row) => row.value === existingValue);
-      if (!current || current.updatedAt !== expectedUpdatedAt) return { ok: false as const, error: "response-conflict" };
+      if (!previous || previous.updatedAt !== expectedUpdatedAt) return { ok: false as const, error: "response-conflict" };
     }
     const querySignature = responseQueryParamsSignature(queryParams);
     const duplicateQueryRow = querySignature
@@ -3474,56 +3659,43 @@ export function registerProjectFsIpc(): void {
       return { ok: false as const, error: `duplicate-query-condition:${duplicateQueryRow.label || "이름 없는 응답"}` };
     }
     const now = new Date().toISOString();
-    let outValue: string;
-
-    if (existingValue) {
-      const idx = list.findIndex((r) => r.value === existingValue);
-      if (idx >= 0) {
-        const prev = list[idx];
-        list[idx] = {
-          ...prev,
-          label,
-          description,
-          editorType,
-          configuration,
-          queryParams,
-          updatedAt: now,
-        };
-        outValue = list[idx].value;
-      } else {
-        outValue = `saved-${randomUUID()}`;
-        list.push({
-          id: outValue,
-          value: outValue,
-          label,
-          description,
-          editorType,
-          configuration,
-          queryParams,
-          createdAt: now,
-          updatedAt: now,
-        });
-      }
-    } else {
-      outValue = `saved-${randomUUID()}`;
-      list.push({
-        id: outValue,
-        value: outValue,
-        label,
-        description,
-        editorType,
-        configuration,
-        queryParams,
-        createdAt: now,
-        updatedAt: now,
-      });
-    }
+    const outValue = previous?.value ?? `saved-${randomUUID()}`;
+    const updated: ApiResponseRowDisk = {
+      ...(previous ?? { id: outValue, value: outValue, createdAt: now, folderFile: null }),
+      label,
+      description,
+      editorType,
+      configuration,
+      queryParams,
+      updatedAt: now,
+    };
+    if (previous) list[index] = updated;
+    else list.push(updated);
 
     store.byApiName[api] = list;
-    await writeApiResponsesStore(projectRoot, store.byApiName);
-
     const nextManifest: ProjectManifest = { ...manifest, updatedAt: now };
-    await writeJsonAtomically(join(projectRoot, "project.json"), nextManifest);
+    const file = previous?.folderFile;
+    if (file && editorType === "default" && target && (previous.editorType !== "default" || previous.configuration !== configuration)) {
+      if (!source) return { ok: false as const, error: "source-unavailable" };
+      try {
+        await saveFolderJson(
+          source.root,
+          file,
+          configuration,
+          (raw) => JSON.stringify(parseImportJson(raw), null, 2),
+          pl.allowJson5Conversion === true,
+          async (next, replace) => {
+            updated.folderFile = next;
+            await commitApiImportTransaction(projectRoot, null, store.byApiName, nextManifest, replace);
+          },
+        );
+      } catch (error) {
+        return { ok: false as const, error: error instanceof SourceError ? error.code : "save-failed" };
+      }
+    } else {
+      await writeApiResponsesStore(projectRoot, store.byApiName);
+      await writeJsonAtomically(join(projectRoot, "project.json"), nextManifest);
+    }
 
     return { ok: true as const, value: outValue };
   });

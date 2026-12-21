@@ -28,13 +28,14 @@ export async function checkProjectLayout(managedRoot: string, project: string): 
   ]);
 }
 
-export function copyImportTree(source: string, destination: string): Promise<void> {
+export function copyImportTree(source: string, destination: string, onFile?: () => void): Promise<void> {
   return fs.cp(source, destination, {
     recursive: true,
     filter: async (path) => {
       const name = basename(path).toLowerCase();
       if (name === importJournal || name.startsWith(stagePrefix)) return false;
       const entry = await fs.lstat(path);
+      if (entry.isFile()) onFile?.();
       return entry.isFile() || entry.isDirectory();
     },
   });

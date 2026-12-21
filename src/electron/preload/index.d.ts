@@ -92,7 +92,7 @@ export interface ProjectFsApi {
   upsertApiResponse: (
     folderName: string,
     apiName: string,
-    payload: { value: string | null; label: string; description: string; editorType: string; configuration: string; queryParams?: Record<string, string>; expectedUpdatedAt?: string },
+    payload: { value: string | null; label: string; description: string; editorType: string; configuration: string; queryParams?: Record<string, string>; expectedUpdatedAt?: string; allowJson5Conversion?: boolean },
     target?: ApiIdentity,
   ) => Promise<{ ok: true; value: string } | { ok: false; error: string }>;
   deleteApiResponse: (folderName: string, apiName: string, responseValue: string, target?: ApiIdentity) => Promise<{ ok: true } | { ok: false; error: string }>;

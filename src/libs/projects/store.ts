@@ -315,7 +315,7 @@ function readBrowserAppProxyConfig(): AppProxyConfig {
   }
 }
 
-function writeBrowserAppProxyConfig(config: AppProxyConfig) {
+function writeBrowserAppProxyConfig(config: AppProxyConfig): void {
   if (typeof window === "undefined") return;
   window.localStorage.setItem(BROWSER_APP_PROXY_CONFIG_KEY, JSON.stringify(config));
 }
@@ -338,7 +338,7 @@ function readBrowserLinkedClientsMap(): Record<string, LinkedClientEntry[]> {
   }
 }
 
-function writeBrowserLinkedClientsMap(map: Record<string, LinkedClientEntry[]>) {
+function writeBrowserLinkedClientsMap(map: Record<string, LinkedClientEntry[]>): void {
   if (typeof window === "undefined") return;
   window.localStorage.setItem(BROWSER_PROJECT_LINKED_CLIENTS_KEY, JSON.stringify(map));
 }
@@ -369,6 +369,7 @@ export interface SavedApiResponseRow {
   label: string;
   description: string;
   editorType: SavedApiResponseEditorType;
+  sourceFilePath?: string;
   configuration: string;
   /** 이 응답을 선택할 URL 쿼리 조건. 모든 키와 값이 일치해야 합니다. */
   queryParams?: Record<string, string>;
@@ -416,6 +417,7 @@ interface ProjectsDiskApi {
       configuration: string;
       queryParams?: Record<string, string>;
       expectedUpdatedAt?: string;
+      allowJson5Conversion?: boolean;
     },
     target?: ApiIdentity,
   ) => Promise<unknown>;
@@ -558,17 +560,18 @@ function readLegacyList(): Project[] {
   }
 }
 
-function writeLegacyList(projects: Project[]) {
+function writeLegacyList(projects: Project[]): void {
   if (typeof window === "undefined") return;
   window.localStorage.setItem(LEGACY_STORAGE_KEY, JSON.stringify(projects));
 }
 
-function clearLegacyList() {
+function clearLegacyList(): void {
   if (typeof window === "undefined") return;
   window.localStorage.removeItem(LEGACY_STORAGE_KEY);
 }
 
 type ManifestLike = {
+  importRoute?: Project["importRoute"];
   version: number;
   id: string;
   name: string;
@@ -590,17 +593,18 @@ function manifestToProject(m: ManifestLike): Project {
     updatedAt: m.updatedAt,
     isFavorite: m.isFavorite,
     folderName: m.folderName,
+    ...(m.importRoute ? { importRoute: m.importRoute } : {}),
     ...(m.linkedClients?.length ? { linkedClients: m.linkedClients } : {}),
     ...(m.apiMetadataSources?.length ? { apiMetadataSources: m.apiMetadataSources } : {}),
   };
 }
 
-export function requestOpenCreateProjectModal(detail: OpenCreateProjectModalDetail = {}) {
+export function requestOpenCreateProjectModal(detail: OpenCreateProjectModalDetail = {}): void {
   if (typeof window === "undefined") return;
   window.dispatchEvent(new CustomEvent(OPEN_CREATE_PROJECT_MODAL_EVENT, { detail }));
 }
 
-export function notifyProjectsChanged() {
+export function notifyProjectsChanged(): void {
   if (typeof window === "undefined") return;
   window.dispatchEvent(new CustomEvent(PROJECTS_CHANGED_EVENT));
 }
@@ -711,7 +715,7 @@ function readAllBrowserApisMap(): Record<string, DiskApiRow[]> {
   }
 }
 
-function writeAllBrowserApisMap(map: Record<string, DiskApiRow[]>) {
+function writeAllBrowserApisMap(map: Record<string, DiskApiRow[]>): void {
   if (typeof window === "undefined") return;
   window.localStorage.setItem(BROWSER_APIS_STORAGE_KEY, JSON.stringify(map));
 }
@@ -723,15 +727,9 @@ function readBrowserApisRows(projectId: string): DiskApiRow[] {
   return arr.map((raw) => coerceDiskApiRow(raw)).filter((x): x is DiskApiRow => x != null);
 }
 
-function writeBrowserApisRows(projectId: string, rows: DiskApiRow[]) {
+function writeBrowserApisRows(projectId: string, rows: DiskApiRow[]): void {
   const all = readAllBrowserApisMap();
   all[projectId] = rows;
-  writeAllBrowserApisMap(all);
-}
-
-function removeBrowserApisForProject(projectId: string) {
-  const all = readAllBrowserApisMap();
-  delete all[projectId];
   writeAllBrowserApisMap(all);
 }
 
@@ -771,7 +769,7 @@ export function formatApiEndpointTableDate(value: string | undefined): string {
   return `${y}.${m}.${day} ${h}:${min}`;
 }
 
-export function notifyProjectApisChanged() {
+export function notifyProjectApisChanged(): void {
   if (typeof window === "undefined") return;
   window.dispatchEvent(new CustomEvent(PROJECT_APIS_CHANGED_EVENT));
 }
@@ -805,6 +803,7 @@ function coerceSavedResponseRow(o: unknown): SavedApiResponseRow | null {
   const editorType: SavedApiResponseEditorType = ed === "test" ? "test" : ed === "error" ? "error" : "default";
   const v = r.value;
   const queryParams = coerceResponseQueryParams(r.queryParams);
+  const file = r.folderFile as { relativePath?: unknown } | undefined;
   return {
     id: typeof r.id === "string" ? r.id : v,
     value: v,
@@ -812,6 +811,7 @@ function coerceSavedResponseRow(o: unknown): SavedApiResponseRow | null {
     description: typeof r.description === "string" ? r.description : "",
     editorType,
     configuration: r.configuration,
+    ...(typeof file?.relativePath === "string" ? { sourceFilePath: file.relativePath } : {}),
     ...(Object.keys(queryParams).length ? { queryParams } : {}),
     createdAt: typeof r.createdAt === "string" ? r.createdAt : new Date().toISOString(),
     updatedAt: typeof r.updatedAt === "string" ? r.updatedAt : new Date().toISOString(),
@@ -848,19 +848,19 @@ function readAllBrowserResponsesMap(): Record<string, Record<string, SavedApiRes
   }
 }
 
-function writeAllBrowserResponsesMap(map: Record<string, Record<string, SavedApiResponseRow[]>>) {
+function writeAllBrowserResponsesMap(map: Record<string, Record<string, SavedApiResponseRow[]>>): void {
   if (typeof window === "undefined") return;
   window.localStorage.setItem(BROWSER_API_RESPONSES_STORAGE_KEY, JSON.stringify(map));
 }
 
-function removeBrowserSavedResponsesForProject(projectId: string) {
+function removeBrowserSavedResponsesForProject(projectId: string): void {
   const all = readAllBrowserResponsesMap();
   delete all[projectId];
   writeAllBrowserResponsesMap(all);
   delete savedResponsesCache[projectId];
 }
 
-export function notifySavedApiResponsesChanged() {
+export function notifySavedApiResponsesChanged(): void {
   if (typeof window === "undefined") return;
   window.dispatchEvent(new CustomEvent(PROJECT_API_RESPONSES_CHANGED_EVENT));
 }
@@ -956,6 +956,10 @@ export function formatSaveApiResponseUserError(code: string): string {
     "delete-failed": "응답을 삭제하지 못했습니다.",
     "duplicate-query-condition": "같은 쿼리 조건을 사용하는 응답이 이미 있습니다. 기존 응답의 조건을 수정하거나 다른 조건을 입력해 주세요.",
     "api-target-changed": "더미 폴더 또는 API가 변경되었습니다. 폴더에서 API를 다시 열어 주세요.",
+    "source-unavailable": "원본 JSON 파일을 찾거나 열 수 없습니다. 파일의 위치와 접근 권한을 확인해 주세요. 수정 내용은 저장되지 않았습니다.",
+    "source-changed": "원본 JSON 파일이 변경되어 저장을 중단했습니다. 편집한 내용과 원본을 비교해 주세요. 원본은 덮어쓰지 않았습니다.",
+    "source-write-failed": "원본과 앱에 함께 저장하지 못했습니다. 원본 폴더의 쓰기 권한과 여유 공간을 확인해 주세요.",
+    "source-invalid-json": "원본에는 10MB 이하의 JSON 객체 또는 객체 배열만 저장할 수 있습니다.",
     "response-conflict": "다른 화면에서 이 응답이 먼저 변경되었습니다. API 상세에서 응답을 다시 연 뒤 수정해 주세요.",
   };
   return ko[code] ?? `요청을 처리할 수 없습니다. (${code})`;
@@ -971,6 +975,7 @@ export async function upsertSavedApiResponse(
     configuration: string;
     queryParams?: Record<string, string>;
     expectedUpdatedAt?: string;
+    allowJson5Conversion?: boolean;
   },
 ): Promise<{ ok: true; value: string } | { ok: false; error: string }> {
   const projectId = project.id;
@@ -1070,6 +1075,7 @@ export async function upsertSavedApiResponse(
         configuration: input.configuration,
         queryParams: input.queryParams,
         expectedUpdatedAt: input.expectedUpdatedAt,
+        allowJson5Conversion: input.allowJson5Conversion,
       },
       { projectId, apiId: endpoint.id },
     );
@@ -1191,6 +1197,7 @@ export async function refreshProjectApisFromDisk(projectId: string): Promise<voi
   notifyProjectApisChanged();
 }
 
+// 홈 검색과 API 개수는 이 캐시를 사용하므로 전체 갱신이 끝난 뒤 폴더 변경을 알린다.
 async function refreshAllProjectApisFromDisk(): Promise<void> {
   const projects = getStoredProjects();
   await Promise.all(projects.map((p) => refreshProjectApisFromDisk(p.id)));
@@ -1544,8 +1551,8 @@ export async function hydrateProjects(): Promise<void> {
       }));
     }
 
-    notifyProjectsChanged();
     await refreshAllProjectApisFromDisk();
+    notifyProjectsChanged();
   })().finally(() => {
     hydrateInFlight = null;
   });
@@ -2152,50 +2159,66 @@ export async function addProject(input: { name: string; description: string; isF
   return { ok: true, project };
 }
 
-/** 프로젝트 삭제(Electron: 폴더 삭제 / 로컬: 목록에서 제거) */
-export async function deleteProject(projectId: string): Promise<{ ok: boolean; error?: string }> {
-  const p = getStoredProjects().find((x) => x.id === projectId);
-  if (!p) return { ok: false, error: "not-found" };
-
+/** 선택한 폴더의 삭제 결과를 모아 목록과 구독 화면에 한 번만 반영한다. */
+export async function deleteProjects(projectIds: string[]): Promise<{ deletedCount: number; failures: { name: string; error: string }[] }> {
   const disk = getProjectsApi();
-  if (disk) {
-    const folderName = p.folderName;
-    if (!folderName) return { ok: false, error: "no-folder" };
-    try {
-      const raw = await disk.deleteFolder(folderName);
-      const res = raw as { ok?: boolean; error?: string };
-      if (!res.ok) return { ok: false, error: res.error ?? "delete-failed" };
-      try {
-        projectsCache = ((await disk.list()) as unknown[]).map((m) => manifestToProject(m as ManifestLike));
-      } catch {
-        projectsCache = getStoredProjects().filter((x) => x.id !== projectId);
-      }
-      delete diskEndpointsCache[projectId];
-      delete savedResponsesCache[projectId];
-      notifyProjectsChanged();
-      notifyProjectApisChanged();
-      notifySavedApiResponsesChanged();
-      return { ok: true };
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      console.error("[deleteProject]", e);
-      return { ok: false, error: msg };
+  const projectsById = new Map(getStoredProjects().map((project) => [project.id, project]));
+  const deletedIds = new Set<string>();
+  const failures: { name: string; error: string }[] = [];
+  for (const id of new Set(projectIds)) {
+    const project = projectsById.get(id);
+    if (!project) {
+      failures.push({ name: id, error: "not-found" });
+      continue;
     }
+    if (disk) {
+      if (!project.folderName) {
+        failures.push({ name: project.name, error: "no-folder" });
+        continue;
+      }
+      try {
+        const result = (await disk.deleteFolder(project.folderName)) as { ok?: boolean; error?: string };
+        if (!result?.ok) {
+          failures.push({ name: project.name, error: result?.error ?? "delete-failed" });
+          continue;
+        }
+      } catch (error) {
+        failures.push({ name: project.name, error: error instanceof Error ? error.message : String(error) });
+        continue;
+      }
+    }
+    deletedIds.add(id);
   }
 
-  const next = getStoredProjects().filter((x) => x.id !== projectId);
-  writeLegacyList(next);
-  projectsCache = next;
-  delete diskEndpointsCache[projectId];
-  removeBrowserApisForProject(projectId);
-  removeBrowserSavedResponsesForProject(projectId);
-  const config = readBrowserAppProxyConfig();
-  forgetMockFolder(config, p.id, p.folderName ?? p.id);
-  writeBrowserAppProxyConfig(config);
-  notifyProjectsChanged();
-  notifyProjectApisChanged();
-  notifySavedApiResponsesChanged();
-  return { ok: true };
+  if (deletedIds.size > 0) {
+    const remaining = getStoredProjects().filter((project) => !deletedIds.has(project.id));
+    if (!disk) {
+      const apis = readAllBrowserApisMap();
+      const responses = readAllBrowserResponsesMap();
+      const clients = readBrowserLinkedClientsMap();
+      const config = readBrowserAppProxyConfig();
+      for (const id of deletedIds) {
+        delete apis[id];
+        delete responses[id];
+        delete clients[id];
+        forgetMockFolder(config, id, projectsById.get(id)?.folderName ?? id);
+      }
+      writeAllBrowserApisMap(apis);
+      writeAllBrowserResponsesMap(responses);
+      writeBrowserLinkedClientsMap(clients);
+      writeBrowserAppProxyConfig(config);
+      writeLegacyList(remaining);
+    }
+    projectsCache = remaining;
+    for (const id of deletedIds) {
+      delete diskEndpointsCache[id];
+      delete savedResponsesCache[id];
+    }
+    notifyProjectsChanged();
+    notifyProjectApisChanged();
+    notifySavedApiResponsesChanged();
+  }
+  return { deletedCount: deletedIds.size, failures };
 }
 
 export async function updateProjectFavorite(projectId: string, isFavorite: boolean): Promise<void> {
@@ -2302,8 +2325,8 @@ export async function executeSharedProjectImport(
     const project = manifestToProject(raw.project);
     const projects = raw.projects?.map(manifestToProject) ?? [project];
     projectsCache = ((await disk.list()) as unknown[]).map((m) => manifestToProject(m as ManifestLike));
-    notifyProjectsChanged();
     await refreshAllProjectApisFromDisk();
+    notifyProjectsChanged();
     return { ok: true, project, projects, summary: raw.summary };
   } catch {
     return { ok: false, error: "app-restart-required" };
@@ -2322,8 +2345,8 @@ export async function importSharedProject(): Promise<{ ok: boolean; error?: stri
   const res = (await disk.import()) as { ok: boolean; error?: string; summary?: ProjectImportSummary };
   if (!res.ok) return { ok: false, error: res.error };
   projectsCache = ((await disk.list()) as unknown[]).map((m) => manifestToProject(m as ManifestLike));
-  notifyProjectsChanged();
   await refreshAllProjectApisFromDisk();
+  notifyProjectsChanged();
   return { ok: true, summary: res.summary };
 }
 
@@ -2390,7 +2413,7 @@ function readBrowserApiLatencyMap(): Record<string, number> {
   }
 }
 
-function writeBrowserApiLatencyMap(map: Record<string, number>) {
+function writeBrowserApiLatencyMap(map: Record<string, number>): void {
   if (typeof window === "undefined") return;
   window.localStorage.setItem(BROWSER_API_LATENCY_STORAGE_KEY, JSON.stringify(map));
 }
@@ -2445,7 +2468,7 @@ export async function setStoredApiLatencyMs(apiName: string, ms: number, options
   }
   writeBrowserApiLatencyMap(map);
 
-  const syncBrowserCfgLatency = (merged: Record<string, number>) => {
+  const syncBrowserCfgLatency = (merged: Record<string, number>): void => {
     const curBrowser = readBrowserAppProxyConfig();
     writeBrowserAppProxyConfig({ ...curBrowser, mockApiLatencyMs: merged });
   };

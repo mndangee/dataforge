@@ -34,17 +34,14 @@ export function getAppPathname(): string {
   return window.location.pathname || "/";
 }
 
-/**
- * 앱 내 경로 이동 (`/` → 홈, `/api/json?...` 등).
- * - `file:`: `location.hash` 갱신 (App의 hashchange 처리와 맞춤)
- * - 그 외: 전체 URL 이동과 동일하게 `assign` 사용
- */
+/** 변경 사항이 있는 편집기에서는 확인 후에만 원래 목적지로 이동한다. */
 export function navigateApp(path: string): void {
   if (typeof window === "undefined") return;
   const normalized = path.startsWith("/") ? path : `/${path}`;
-  const beforeNavigate = new CustomEvent("dataforge-before-navigate", { cancelable: true, detail: { path: normalized } });
-  if (!window.dispatchEvent(beforeNavigate)) return;
-  // URL 변경과 화면 상태 갱신은 App 라우터 한곳에서만 처리합니다.
-  // hashchange와 직접 상태 갱신이 중복 실행되면 Windows 패키지에서 이전 화면이 잠시 남을 수 있습니다.
-  window.dispatchEvent(new CustomEvent("dataforge-navigate", { detail: { path: normalized } }));
+  const proceed = (): void => {
+    // Windows에서 이전 화면이 다시 나타나지 않도록 App 라우터에서만 URL과 화면을 갱신한다.
+    window.dispatchEvent(new CustomEvent("dataforge-navigate", { detail: { path: normalized } }));
+  };
+  const beforeNavigate = new CustomEvent("dataforge-before-navigate", { cancelable: true, detail: { path: normalized, proceed } });
+  if (window.dispatchEvent(beforeNavigate)) proceed();
 }
