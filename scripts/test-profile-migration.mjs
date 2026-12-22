@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -215,8 +216,14 @@ if (process.versions.electron) {
       contents.once("did-finish-load", async () => {
         if (!contents.getURL().startsWith("file:")) return;
         try {
+          // Windows에서는 did-finish-load 뒤에도 시작 창에서 메인 창으로 전환 중일 수 있다.
+          // 창 표시와 테스트 종료가 겹치지 않게 하고, 다음 실행 전에 저장 대기 중인 변경을 디스크에 반영한다.
+          const win = BrowserWindow.fromWebContents(contents);
+          assert.ok(win, "마이그레이션 테스트 창");
+          if (!win.isVisible()) await once(win, "show");
           await check(contents, dir, phase);
-          console.log(`PASS ${basename(dir)} / ${phase}`);
+          contents.session.flushStorageData();
+          console.log(`CHECKED ${basename(dir)} / ${phase}`);
           app.quit();
         } catch (error) {
           console.error(phase, error);
@@ -255,6 +262,7 @@ if (process.versions.electron) {
         const run = spawnSync(electron, [fileURLToPath(import.meta.url), dir, phase], { env, stdio: "inherit", timeout: 45_000 });
         if (run.error) throw run.error;
         assert.equal(run.status, 0, `${scenario} / ${phase}`);
+        console.log(`PASS ${scenario} / ${phase}`);
       }
     }
   } finally {
