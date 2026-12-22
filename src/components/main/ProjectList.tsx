@@ -12,18 +12,21 @@ import ProjectCard from "@/components/main/ProjectCard";
 import NoProject from "@/components/main/NoProject";
 
 // Libs
-import { deleteProjects, formatDeleteProjectUserError, getEndpointsForProject } from "@/libs/projects/store";
+import { navigateApp } from "@/libs/app-navigation";
+import { getApiDetailHref } from "@/libs/projects/api-route";
+import { deleteProjects, formatDeleteProjectUserError, getEndpointsForProject, getProjectApiCount } from "@/libs/projects/store";
 
 // Types
-import type { Project } from "@/types";
+import type { ApiEndpoint, Project } from "@/types";
 
 interface IProjectListProps {
   projects: Project[];
   query: string;
   onQueryChange: (value: string) => void;
   onSearchAll?: () => void;
-  onProjectsChange?: () => void;
 }
+
+type TranMatch = { api: ApiEndpoint; label: string };
 
 interface FolderNode {
   id: string;
@@ -70,29 +73,39 @@ export default function ProjectsList(props: IProjectListProps): React.JSX.Elemen
   const [deleteTargets, setDeleteTargets] = useState<Project[]>([]);
   const [deleteNotice, setDeleteNotice] = useState("");
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
+  const [openResult, setOpenResult] = useState<{ projectId: string; query: string } | null>(null);
   const query = searchText(props.query);
   const searching = Boolean(query);
-  // 홈에서 이미 읽은 API 목록만 사용한다. 입력할 때마다 디스크나 응답 본문을 읽지 않는다.
-  const index = useMemo(() => props.projects.map((project) => ({
-    project,
-    folderText: searchText([project.name, project.description, project.importRoute?.directory].join("\n")),
-    apis: getEndpointsForProject(project.id).map((api) => {
-      const label = [...new Set([api.tran, api.name, api.description].filter(Boolean))].join(" · ");
-      return { label, text: searchText(label) };
-    }),
-  })), [props.projects]);
+  // 홈에 들어올 때는 건수만 읽고, 첫 검색어가 입력되면 캐시에서 검색용 문자열을 만든다.
+  const index = useMemo(() => {
+    if (!searching) return [];
+    return props.projects.map((project) => ({
+      project,
+      folderText: searchText([project.name, project.description, project.importRoute?.directory].join("\n")),
+      apis: getEndpointsForProject(project.id).map((api) => {
+        const label = [...new Set([api.tran, api.name, api.description].filter(Boolean))].join(" · ");
+        return { api, label, text: searchText(label), tran: searchText(api.tran ?? "") };
+      }),
+    }));
+  }, [props.projects, searching]);
   const { results, details } = useMemo(() => {
     const results: Project[] = [];
-    const details = new Map<string, { count: number; match?: string }>();
+    const details = new Map<string, { match?: string; transactions: TranMatch[] }>();
+    if (!query) return { results: props.projects, details };
     for (const { project, folderText, apis } of index) {
-      const matches = query && !folderText.includes(query) ? apis.filter((api) => api.text.includes(query)) : null;
-      if (matches && !matches.length) continue;
-      const match = matches ? matches[0].label + (matches.length > 1 ? ` 외 ${matches.length - 1}개` : "") : undefined;
+      const matches = apis.filter((item) => item.text.includes(query));
+      const folderMatch = folderText.includes(query);
+      if (!folderMatch && !matches.length) continue;
+      // 같은 접두사를 가진 다른 트랜이 있어도 ID가 정확히 일치하면 그 트랜을 연다.
+      const exact = matches.filter((item) => item.tran === query);
+      const transactions = exact.length ? exact : searchText(project.name) === query ? [] : matches.filter((item) => item.tran.includes(query));
+      const shown = transactions.length ? transactions : folderMatch ? [] : matches;
+      const match = shown.length ? shown[0].label + (shown.length > 1 ? ` 외 ${shown.length - 1}개` : "") : undefined;
       results.push(project);
-      details.set(project.id, { count: apis.length, match });
+      details.set(project.id, { match, transactions });
     }
     return { results, details };
-  }, [index, query]);
+  }, [index, query, props.projects]);
   const orderedProjects = [...results].sort(
     (a, b) => Number(b.isFavorite) - Number(a.isFavorite) || new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime(),
   );
@@ -117,14 +130,16 @@ export default function ProjectsList(props: IProjectListProps): React.JSX.Elemen
     if (deleteTargets.length === 0 || isDeleting) return;
     setIsDeleting(true);
     try {
-      const { deletedCount, failures } = await deleteProjects(deleteTargets.map((project) => project.id));
+      const { deletedCount, missingCount, failures, warnings } = await deleteProjects(deleteTargets.map((project) => project.id));
       closeSelectionMode();
-      const details = failures.map(({ name, error }) => `${name}: ${formatDeleteProjectUserError(error)}`);
-      setDeleteNotice(
-        failures.length > 0
-          ? `${deletedCount}개 더미 폴더를 삭제했습니다.\n\n삭제하지 못한 더미 폴더 ${failures.length}개\n${details.join("\n")}`
-          : `${deletedCount}개 더미 폴더를 삭제했습니다.`,
-      );
+      const lines: string[] = [];
+      if (deletedCount) lines.push(`${deletedCount}개 더미 폴더를 삭제했습니다.`);
+      if (missingCount) lines.push(`이미 삭제된 폴더 ${missingCount}개를 목록에서 정리했습니다.`);
+      if (failures.length) {
+        const details = failures.map(({ name, error }) => `${name}: ${formatDeleteProjectUserError(error)}`);
+        lines.push(`삭제하지 못한 더미 폴더 ${failures.length}개\n${details.join("\n")}`);
+      }
+      setDeleteNotice([...lines, ...warnings].join("\n\n"));
     } catch (error) {
       setDeleteNotice(formatDeleteProjectUserError(error instanceof Error ? error.message : "delete-failed"));
     } finally {
@@ -148,6 +163,13 @@ export default function ProjectsList(props: IProjectListProps): React.JSX.Elemen
       (a, b) => Number(Boolean(b.project?.isFavorite)) - Number(Boolean(a.project?.isFavorite)) || a.name.localeCompare(b.name, "ko", { numeric: true }),
     );
     const expanded = selectionMode || searching || !collapsed.has(id);
+    const result = project && details.get(project.id);
+    const transactions = result?.transactions ?? [];
+    const showMatches = !selectionMode && openResult?.query === query && openResult.projectId === project?.id && transactions.length > 1;
+    const openMatch = (folder: Project): void => {
+      if (transactions.length === 1) navigateApp(getApiDetailHref(folder.id, transactions[0].api));
+      else setOpenResult(showMatches ? null : { projectId: folder.id, query });
+    };
     return (
       <li key={id}>
         <div className="flex min-w-0 items-center border-b border-gray-100 pl-2">
@@ -166,10 +188,11 @@ export default function ProjectsList(props: IProjectListProps): React.JSX.Elemen
           {project ? (
             <ProjectCard
               project={project}
-              apiCount={details.get(project.id)?.count}
-              searchMatch={details.get(project.id)?.match}
+              apiCount={getProjectApiCount(project.id)}
+              searchMatch={result?.match}
+              onOpenMatch={transactions.length ? () => openMatch(project) : undefined}
+              matchesExpanded={transactions.length > 1 ? showMatches : undefined}
               onRequestDelete={() => setDeleteTargets([project])}
-              onProjectsChange={props.onProjectsChange}
               selectionMode={selectionMode}
               checkedFolders={checkedFolders}
               setCheckedFolders={setCheckedFolders}
@@ -182,6 +205,23 @@ export default function ProjectsList(props: IProjectListProps): React.JSX.Elemen
             </div>
           )}
         </div>
+        {project && showMatches && (
+          <ul aria-label={`${name} 트랜 검색 결과`} className="max-h-64 overflow-y-auto border-b border-gray-100 bg-gray-50 py-1">
+            {/* 폴더명 시작선까지 트리 여백·화살표 36px + 즐겨찾기 영역·간격 40px */}
+            {transactions.map(({ api, label }) => (
+              <li key={api.id}>
+                <Btn
+                  appearance="text"
+                  className="typo-body-2-normal text-label-normal hover:text-label-primary hover:bg-background-primary-weak block w-full truncate py-2 pr-5 pl-[76px] text-left"
+                  title={label}
+                  onClick={() => navigateApp(getApiDetailHref(project.id, api))}
+                >
+                  {label}
+                </Btn>
+              </li>
+            ))}
+          </ul>
+        )}
         {expanded && children.length > 0 && (
           <ul className="ml-6 border-l border-gray-200">{children.map(renderFolder)}</ul>
         )}

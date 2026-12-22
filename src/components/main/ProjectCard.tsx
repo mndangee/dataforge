@@ -3,6 +3,7 @@ import Btn from "@/components/common/Btn";
 import { useState } from "react";
 
 // Assets
+import ExpandArrowIcon from "@/assets/svg/ExpandArrowIcon";
 import DeleteIcon from "@/assets/svg/DeleteIcon";
 import StarIcon from "@/assets/svg/StarIcon";
 import FillStarIcon from "@/assets/svg/FillStarIcon";
@@ -24,14 +25,14 @@ import type { Project } from "@/types";
 export interface IProjectCardProps {
   project: Project;
   onRequestDelete: () => void;
-  /** 즐겨찾기 변경 후 목록 갱신 */
-  onProjectsChange?: () => void;
   selectionMode?: boolean;
   checkedFolders: checkBoxObjectType;
   setCheckedFolders: React.Dispatch<React.SetStateAction<checkBoxObjectType>>;
   apiCount?: number;
   childCount?: number;
   searchMatch?: string;
+  onOpenMatch?: () => void;
+  matchesExpanded?: boolean;
 }
 
 export default function ProjectCard(props: IProjectCardProps): React.JSX.Element {
@@ -48,7 +49,8 @@ export default function ProjectCard(props: IProjectCardProps): React.JSX.Element
       props.setCheckedFolders((current) => ({ ...current, [project.id]: current[project.id] !== true }));
       return;
     }
-    navigateApp(projectPath);
+    if (props.onOpenMatch) props.onOpenMatch();
+    else navigateApp(projectPath);
   };
 
   return (
@@ -57,6 +59,8 @@ export default function ProjectCard(props: IProjectCardProps): React.JSX.Element
       tabIndex={0}
       aria-label={selectionMode ? `${project.name} 더미 폴더` : `${project.name} 더미 폴더 열기`}
       aria-checked={selectionMode ? selected : undefined}
+      aria-expanded={selectionMode ? undefined : props.matchesExpanded}
+      aria-description={!selectionMode && props.onOpenMatch ? props.searchMatch : undefined}
       className={`bg-background-white relative grid min-h-[64px] w-full min-w-0 cursor-pointer grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 pr-4 pl-2 py-2 transition-colors hover:bg-gray-50 sm:grid-cols-[auto_minmax(0,1fr)_90px_130px_auto] sm:pr-5 ${selected ? "bg-blue-50 ring-1 ring-inset ring-[#3478F6]" : ""}`}
       onClick={openOrSelectProject}
       onKeyDown={(event) => {
@@ -83,7 +87,6 @@ export default function ProjectCard(props: IProjectCardProps): React.JSX.Element
             void (async () => {
               try {
                 await updateProjectFavorite(project.id, next);
-                props.onProjectsChange?.();
               } catch (err) {
                 console.error(err);
               } finally {
@@ -98,6 +101,9 @@ export default function ProjectCard(props: IProjectCardProps): React.JSX.Element
       <div className="pointer-events-none min-w-0">
           <div className="flex items-center gap-2">
             <span className="typo-body-1-normal text-label-normal truncate font-bold" title={project.name}>{project.name}</span>
+            {!selectionMode && props.matchesExpanded !== undefined ? (
+              <ExpandArrowIcon className={`text-label-neutral h-2 w-3 shrink-0 ${props.matchesExpanded ? "rotate-180" : ""}`} />
+            ) : null}
             {Boolean(props.childCount) && <span className="typo-caption-1 text-label-assistant shrink-0">하위 폴더 {props.childCount}개</span>}
           </div>
           {description ? (

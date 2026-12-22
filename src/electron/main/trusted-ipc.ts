@@ -27,3 +27,9 @@ export function handle(channel: string, listener: Parameters<typeof ipcMain.hand
     return listener(event, ...args);
   });
 }
+
+/** 기록 내용은 기존의 검증된 조회 채널에서만 읽는다. */
+export function notifyRequestHistoryChanged(): void {
+  if (!trusted || trusted.contents.isDestroyed() || !matchesRenderer(trusted.contents.getURL(), trusted.url)) return;
+  trusted.contents.send("mock-proxy:history-changed");
+}

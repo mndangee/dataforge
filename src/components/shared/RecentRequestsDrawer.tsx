@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, type JSX } from "react";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type JSX } from "react";
 import { createPortal } from "react-dom";
 
 import CloseIcon from "@/assets/svg/CloseIcon";
@@ -12,18 +12,13 @@ import Modal from "@/components/common/Modal";
 import { ConfirmModal, NoticeModal } from "@/components/common/modals";
 import { navigateApp } from "@/libs/app-navigation";
 import { folderForTran } from "@/libs/projects/mock-selection";
-import { clearRecentProxyRequests, getAppProxyConfig, getRecentProxyRequests, getStoredProjects, setAppProxyConfig } from "@/libs/projects/store";
+import { clearRecentProxyRequests, getAppProxyConfig, getMockProxyStatus, getRecentProxyRequests, getStoredProjects, setAppProxyConfig } from "@/libs/projects/store";
 
-import type { ProxyRequestRecord } from "@/types/proxy-request";
+import { historyRequestPath, type MockFailure, type ProxyRequestRecord } from "@/types/proxy-request";
 import { getApiDetailHref, resolveProjectApi } from "@/libs/projects/api-route";
 
-function isTranApiRequest(request: ProxyRequestRecord): boolean {
-  if (request.method !== "POST") return false;
-  try {
-    return new URL(request.path, "http://127.0.0.1").pathname === "/api";
-  } catch {
-    return request.path.split("?", 1)[0] === "/api";
-  }
+function isNearBottom(list: HTMLDivElement | null): boolean {
+  return !list || list.scrollHeight - list.scrollTop - list.clientHeight < 12;
 }
 
 function requiresFolderSelection(request: ProxyRequestRecord, selections: Record<string, string>): boolean {
@@ -32,12 +27,55 @@ function requiresFolderSelection(request: ProxyRequestRecord, selections: Record
   return !request.candidateFolders?.some((folder) => folder.folderName === selected);
 }
 
-type RequestItem = {
+const failureMessages: Record<MockFailure, string> = {
+  "missing-key": "요청에서 트랜 ID나 API 키를 찾지 못했습니다. 요청 헤더와 본문을 확인해 주세요.",
+  "no-folders": "조회할 더미 폴더가 없습니다. 더미 폴더를 먼저 가져와 주세요.",
+  "unknown-tran": "등록된 트랜이 없습니다. 트랜 ID와 가져온 폴더를 확인해 주세요.",
+  "folder-mismatch": "다른 폴더에만 이 트랜이 있습니다. 페이지 경로와 상품 폴더를 확인해 주세요.",
+  "multiple-folders": "여러 폴더에 같은 트랜이 있어 응답을 정하지 못했습니다.",
+  "no-response": "트랜은 있지만 저장된 응답이 없습니다. API 상세에서 응답을 추가해 주세요.",
+  conditions: "요청 조건과 일치하는 응답이 없습니다. 쿼리 조건과 기본 응답을 확인해 주세요.",
+  "variant-only": "직접 선택해야 하는 응답만 있습니다. API 상세에서 사용할 응답을 선택해 주세요.",
+  "invalid-json": "저장된 응답이 비어 있거나 JSON 형식이 올바르지 않습니다.",
+  "store-unavailable": "응답 파일을 읽지 못했습니다. 파일 형식과 읽기 권한을 확인해 주세요.",
+  disabled: "더미 응답이 꺼져 있습니다. 연결 설정을 확인해 주세요.",
+  "mock-unavailable": "더미 서버에 연결할 수 없습니다. 연결 상태와 내부 포트를 확인해 주세요.",
+  denied: "이 요청의 출처가 허용되지 않았습니다. 연결한 주소를 확인해 주세요.",
+  "too-large": "요청 본문이 10MB를 초과해 처리하지 못했습니다.",
+  internal: "더미 응답을 처리하는 중 오류가 발생했습니다. 연결 상태를 확인해 주세요.",
+};
+
+function usedSavedResponse(request: ProxyRequestRecord): boolean {
+  return request.result === "mock" && request.statusCode < 400;
+}
+
+type RequestSummary = { resultText: string; reason?: string; serverResult?: string };
+
+function describeRequest(request: ProxyRequestRecord): RequestSummary {
+  if (usedSavedResponse(request)) {
+    if (request.editorType === "test") return { resultText: "테스트 응답" };
+    if (request.editorType === "error") return { resultText: "에러 응답" };
+    return { resultText: request.editorType === "default" ? "로컬 응답" : "저장된 응답" };
+  }
+  const failure = request.mockFailure ?? (request.selectionRequired ? "multiple-folders" : undefined);
+  const reason = failure ? failureMessages[failure] : undefined;
+  let serverResult: string | undefined;
+  if (request.result === "upstream") serverResult = "프로젝트 서버에서 응답";
+  else if (request.error?.includes("ECONNREFUSED")) serverResult = "프로젝트 서버가 연결을 거부했습니다. 서버 실행 여부와 포트를 확인해 주세요.";
+  else if (request.statusCode === 499 || request.error?.includes("연결이 끊겼습니다")) serverResult = "응답을 모두 보내기 전에 연결이 끊겼습니다.";
+  else if (request.statusCode === 502) serverResult = "프로젝트 서버에서 응답을 받지 못했습니다.";
+  return {
+    resultText: "연결 실패",
+    reason: reason ?? (serverResult && request.result === "error" ? undefined : "더미를 불러오지 못했습니다. 이 기록에는 상세 사유가 없습니다."),
+    serverResult,
+  };
+}
+
+type RequestItem = RequestSummary & {
   request: ProxyRequestRecord;
   apiName?: string;
   description?: string;
   detailHref: string | null;
-  resultText: string;
   searchText: string;
 };
 
@@ -45,13 +83,16 @@ function getRequestItem(request: ProxyRequestRecord): RequestItem {
   const api = request.apiSource === null ? null : resolveProjectApi(request.apiSource ?? { apiName: request.apiName, tranId: request.tranId });
   const apiName = api?.endpoint.name ?? request.apiName;
   const description = api?.endpoint.description;
-  const detailHref = api && request.result === "mock" ? getApiDetailHref(api.project.id, api.endpoint) : null;
-  const resultText = request.result === "mock" ? "저장된 JSON으로 응답" : request.result === "upstream" ? "프로젝트 서버에서 응답" : "요청 처리 실패";
-  const searchText = [request.tranId, apiName, description, request.responseLabel, resultText, request.statusCode, request.error].join(" ").normalize().toLowerCase();
-  return { request, apiName, description, detailHref, resultText, searchText };
+  const detailHref = api && usedSavedResponse(request) ? getApiDetailHref(api.project.id, api.endpoint) : null;
+  const summary = describeRequest(request);
+  const searchText = [
+    request.tranId, apiName, description, request.responseLabel, summary.resultText,
+    summary.reason, summary.serverResult, request.statusCode, request.error,
+  ].join(" ").normalize().toLowerCase();
+  return { request, apiName, description, detailHref, ...summary, searchText };
 }
 
-type RequestDateGroup = { key: string; label: string; requests: RequestItem[] };
+type RequestDateGroup = { key: string; label: string; requests: (RequestItem & { pageBreak: boolean })[] };
 const RECENT_REQUESTS_SEEN_AT_KEY = "dataforge-recent-requests-seen-at";
 
 function groupRequestsByDate(requests: RequestItem[]): RequestDateGroup[] {
@@ -59,6 +100,7 @@ function groupRequestsByDate(requests: RequestItem[]): RequestDateGroup[] {
   const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
   const yesterdayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1).getTime();
   const groups = new Map<string, RequestDateGroup>();
+  const seenPages = new Set<string>();
 
   for (const item of requests) {
     const date = new Date(item.request.timestamp);
@@ -71,8 +113,14 @@ function groupRequestsByDate(requests: RequestItem[]): RequestDateGroup[] {
           ? "어제"
           : date.toLocaleDateString("ko-KR", { year: "numeric", month: "long", day: "numeric", weekday: "short" });
     const group = groups.get(key);
-    if (group) group.requests.push(item);
-    else groups.set(key, { key, label, requests: [item] });
+    // 같은 화면의 느린 응답이 뒤늦게 도착해도 구분선을 다시 그리지 않는다.
+    const page = item.request.pageGroup;
+    if (!group) seenPages.clear();
+    const pageBreak = Boolean(page && seenPages.size && !seenPages.has(page));
+    if (page) seenPages.add(page);
+    const entry = { ...item, pageBreak };
+    if (group) group.requests.push(entry);
+    else groups.set(key, { key, label, requests: [entry] });
   }
 
   return [...groups.values()];
@@ -83,9 +131,12 @@ export default function RecentRequestsDrawer(): JSX.Element {
   const [expanded, setExpanded] = useState(false);
   const [query, setQuery] = useState("");
   const listRef = useRef<HTMLDivElement>(null);
+  const followLatest = useRef(true);
   const searchRef = useRef<HTMLInputElement>(null);
   const [portalTarget, setPortalTarget] = useState<HTMLElement | null>(null);
   const [requests, setRequests] = useState<ProxyRequestRecord[]>([]);
+  const [historyUnavailable, setHistoryUnavailable] = useState(false);
+  const [listeningPort, setListeningPort] = useState<number | null | undefined>(undefined);
   const [clearing, setClearing] = useState(false);
   const [seenThroughMs, setSeenThroughMs] = useState(0);
   const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
@@ -103,19 +154,54 @@ export default function RecentRequestsDrawer(): JSX.Element {
   }, []);
 
   useEffect(() => {
+    let disposed = false;
+    let requestId = 0;
+    let scheduled: number | undefined;
     const reload = async (): Promise<void> => {
-      const [next, config] = await Promise.all([getRecentProxyRequests(), getAppProxyConfig()]);
-      setRequests(next.filter(isTranApiRequest));
-      setFolderSelections(config.mockTranFolderSelections ?? {});
+      const id = ++requestId;
+      const next = await getRecentProxyRequests();
+      if (disposed || id !== requestId) return;
+      setHistoryUnavailable(next === null);
+      if (!next) return;
+      followLatest.current = isNearBottom(listRef.current);
+      // 저장과 IPC는 최신순을 유지하고, 채팅형 목록에서만 최신 요청을 아래에 쌓는다.
+      setRequests(next.filter(({ method, path }) => historyRequestPath(method, path)).reverse());
     };
-    void reload();
-    const timer = window.setInterval(() => void reload(), 1500);
-    return () => window.clearInterval(timer);
-  }, []);
+    const schedule = (): void => {
+      if (scheduled !== undefined) return;
+      scheduled = window.setTimeout(() => {
+        scheduled = undefined;
+        void reload();
+      }, 50);
+    };
+    const refresh = (): void => {
+      void reload();
+      if (!open) return;
+      // 기록 조회가 디스크 설정 읽기나 서버 상태 확인을 기다리지 않도록 한다.
+      void getAppProxyConfig().then((config) => {
+        if (!disposed) setFolderSelections(config.mockTranFolderSelections ?? {});
+      });
+      void getMockProxyStatus().then((status) => {
+        if (!disposed) setListeningPort(status?.interceptGateway?.listening ? status.interceptGateway.port : null);
+      });
+    };
+    const unsubscribe = window.api?.projects?.onRequestHistoryChanged?.(schedule);
+    window.addEventListener("focus", refresh);
+    refresh();
+    // 백그라운드에서 알림을 놓치거나 이전 preload를 사용해도 다음 조회에서 복원한다.
+    const timer = window.setInterval(refresh, unsubscribe ? 5000 : 1500);
+    return () => {
+      disposed = true;
+      window.clearTimeout(scheduled);
+      window.clearInterval(timer);
+      window.removeEventListener("focus", refresh);
+      unsubscribe?.();
+    };
+  }, [open]);
 
   const changeQuery = (value: string): void => {
     setQuery(value);
-    listRef.current?.scrollTo(0, 0);
+    followLatest.current = true;
   };
 
   useEffect(() => {
@@ -166,6 +252,15 @@ export default function RecentRequestsDrawer(): JSX.Element {
   const keyword = query.trim().normalize().toLowerCase();
   const visibleItems = keyword ? items.filter((item) => item.searchText.includes(keyword)) : items;
   const requestGroups = groupRequestsByDate(visibleItems);
+  const latestId = visibleItems.at(-1)?.request.id;
+  useLayoutEffect(() => {
+    if (!open) {
+      followLatest.current = true;
+      return;
+    }
+    const list = listRef.current;
+    if (list && followLatest.current) list.scrollTop = list.scrollHeight;
+  }, [open, expanded, query, latestId]);
   const unreadCount = requests.filter((request) => new Date(request.timestamp).getTime() > seenThroughMs).length;
 
   if (!portalTarget) return <></>;
@@ -335,7 +430,7 @@ export default function RecentRequestsDrawer(): JSX.Element {
                 size="small"
                 type="search"
                 aria-label="최근 API 요청 검색"
-                placeholder="트랜 ID, API 이름, 설명, 응답 이름 검색"
+                placeholder="트랜 ID, API, 응답, 실패 사유 검색"
                 value={query}
                 onChange={(event) => changeQuery(event.target.value)}
                 onKeyDown={(event) => {
@@ -348,19 +443,35 @@ export default function RecentRequestsDrawer(): JSX.Element {
               <Btn
                 appearance="text"
                 className="typo-body-2-normal text-label-neutral hover:text-label-primary ml-auto h-8 font-medium"
-                onClick={() => setExpanded((value) => !value)}
+                onClick={() => {
+                  followLatest.current = isNearBottom(listRef.current);
+                  setExpanded((value) => !value);
+                }}
               >
                 {expanded ? "기본 크기" : "크게 보기"}
               </Btn>
             </header>
+            {historyUnavailable && (
+              <p role="alert" className="typo-caption-1 border-b border-[#F4D38C] bg-[#FFF9EB] px-5 py-2 text-[#805000]">
+                기록을 불러오지 못했습니다. 잠시 후 자동으로 다시 확인합니다.
+              </p>
+            )}
             <div
               ref={listRef}
               className={`min-h-0 flex-1 overflow-y-auto overscroll-contain ${visibleItems.length > 0 ? "bg-gray-50 px-4 py-3" : "flex items-center justify-center px-6 py-4"}`}
             >
               {requests.length === 0 ? (
                 <div className="max-w-[280px] text-center">
-                  <p className="typo-body-1-normal text-label-normal font-semibold">트랜 요청 대기 중</p>
-                  <p className="typo-body-2-normal text-label-assistant mt-2 leading-relaxed">클라이언트에서 API를 사용하면 POST /api 요청의 tranId가 여기에 표시됩니다.</p>
+                  <p className="typo-body-1-normal text-label-normal font-semibold">
+                    {historyUnavailable ? "기록 조회 실패" : listeningPort === null ? "더미 응답 연결이 꺼져 있습니다" : "트랜 요청 대기 중"}
+                  </p>
+                  <p className="typo-body-2-normal text-label-neutral mt-2 leading-relaxed">
+                    {historyUnavailable ? "앱과의 연결을 확인해 주세요." : listeningPort === null
+                      ? "메인에서 더미 응답을 연결한 뒤 API를 호출해 주세요."
+                      : listeningPort
+                        ? `현재 ${listeningPort}번 포트에서 요청을 기다립니다. 브라우저가 이 포트로 API 요청을 보내는지 확인해 주세요.`
+                        : "API를 호출하면 요청한 트랜이 여기에 표시됩니다."}
+                  </p>
                 </div>
               ) : visibleItems.length === 0 ? (
                 <p className="typo-body-2-normal text-label-neutral text-center">검색과 일치하는 요청이 없습니다.</p>
@@ -372,66 +483,77 @@ export default function RecentRequestsDrawer(): JSX.Element {
                         {group.label}
                       </h3>
                       <div className="space-y-2">
-                        {group.requests.map(({ request, apiName, description, detailHref, resultText }) => {
+                        {group.requests.map(({ request, apiName, description, detailHref, resultText, reason, serverResult, pageBreak }) => {
                           const needsFolderSelection = requiresFolderSelection(request, folderSelections);
                           return (
-                            <button
-                              type="button"
-                              key={request.id}
-                              disabled={!detailHref && !needsFolderSelection}
-                              title={needsFolderSelection ? "사용할 더미 폴더 선택" : detailHref ? "API 응답 목록 열기" : undefined}
-                              className={`rounded-4 bg-background-white w-full border px-4 py-3 text-left ${needsFolderSelection ? "cursor-pointer border-[#EAC579] hover:bg-[#FFF9EB]" : detailHref ? "hover:border-border-primary hover:bg-background-primary-weak cursor-pointer border-gray-200 transition-colors" : "cursor-default border-gray-200"}`}
-                              onClick={() => {
-                                if (needsFolderSelection) {
-                                  setSelectedFolderName("");
-                                  setSelectionFailed(false);
-                                  setSelectionTarget(request);
-                                  setOpen(false);
-                                  return;
-                                }
-                                if (detailHref) navigateApp(detailHref);
-                              }}
-                            >
-                              <div className="flex items-center justify-between gap-3">
-                                <p className="typo-body-1-normal text-label-normal min-w-0 truncate font-bold" title={request.tranId || "트랜 ID 없음"}>
-                                  {request.tranId || "트랜 ID 확인 불가"}
-                                </p>
-                                <span
-                                  className={`typo-caption-1 shrink-0 font-semibold ${request.result === "mock" ? "text-blue-700" : request.result === "upstream" ? "text-[#087954]" : "text-red-700"}`}
+                            <Fragment key={request.id}>
+                              {pageBreak && (
+                                <div
+                                  role="separator"
+                                  aria-label="페이지 전환"
+                                  className="typo-caption-1 flex h-[28px] w-full items-center rounded-4 bg-[#EDF1F6] px-4 font-semibold text-[#475569]"
                                 >
-                                  {resultText}
-                                </span>
-                              </div>
-                              <div className={`typo-caption-1 text-label-neutral mt-1 flex gap-y-1 ${expanded ? "flex-wrap items-center justify-between gap-x-4" : "flex-col"}`}>
-                                {apiName ? (
-                                  <p className="min-w-0 truncate" title={[apiName, description].filter(Boolean).join(" · ")}>
-                                    <span className="text-label-normal font-medium">{apiName}</span>
-                                    {description ? <span> · {description}</span> : null}
-                                  </p>
-                                ) : null}
-                                <div className="flex min-w-0 items-center gap-2">
-                                  <span className="shrink-0 tabular-nums">
-                                    {new Date(request.timestamp).toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}
-                                  </span>
-                                  <span>·</span>
-                                  <span>{request.statusCode}</span>
-                                  <span>·</span>
-                                  <span>{request.durationMs}ms</span>
-                                  {request.responseLabel ? (
-                                    <>
-                                      <span>·</span>
-                                      <span className="min-w-0 truncate" title={request.responseLabel}>
-                                        {request.responseLabel}
-                                      </span>
-                                    </>
-                                  ) : null}
+                                  화면 전환
                                 </div>
-                              </div>
-                              {request.error ? <p className="typo-caption-1 mt-2 [overflow-wrap:anywhere] text-red-700">{request.error}</p> : null}
-                              {needsFolderSelection ? (
-                                <p className="typo-caption-1 mt-2 text-[#945609]">다음 요청에 사용할 더미 폴더 선택 ({request.candidateFolders?.length ?? 0}개)</p>
-                              ) : null}
-                            </button>
+                              )}
+                              <Btn
+                                appearance="text"
+                                disabled={!detailHref && !needsFolderSelection}
+                                title={needsFolderSelection ? "사용할 더미 폴더 선택" : detailHref ? "API 응답 목록 열기" : undefined}
+                                className={`rounded-4 bg-background-white w-full border px-4 py-3 text-left disabled:cursor-default! disabled:opacity-100! ${needsFolderSelection ? "cursor-pointer border-[#EAC579] hover:bg-[#FFF9EB]" : detailHref ? "hover:border-border-primary hover:bg-background-primary-weak cursor-pointer border-gray-200 transition-colors" : "cursor-default border-gray-200"}`}
+                                onClick={() => {
+                                  if (needsFolderSelection) {
+                                    setSelectedFolderName("");
+                                    setSelectionFailed(false);
+                                    setSelectionTarget(request);
+                                    setOpen(false);
+                                    return;
+                                  }
+                                  if (detailHref) navigateApp(detailHref);
+                                }}
+                              >
+                                <div className="flex items-center justify-between gap-3">
+                                  <p className="typo-body-1-normal text-label-normal min-w-0 truncate font-bold" title={request.tranId || "트랜 ID 없음"}>
+                                    {request.tranId || "트랜 ID 확인 불가"}
+                                  </p>
+                                  <span
+                                    className={`typo-caption-1 shrink-0 font-semibold ${!usedSavedResponse(request) ? "text-red-700" : request.editorType === "test" ? "text-[#7451B5]" : request.editorType === "error" ? "text-[#945609]" : "text-blue-700"}`}
+                                  >
+                                    {resultText}
+                                  </span>
+                                </div>
+                                <div className={`typo-caption-1 text-label-neutral mt-1 flex gap-y-1 ${expanded ? "flex-wrap items-center justify-between gap-x-4" : "flex-col"}`}>
+                                  {apiName ? (
+                                    <p className="min-w-0 truncate" title={[apiName, description].filter(Boolean).join(" · ")}>
+                                      <span className="text-label-normal font-medium">{apiName}</span>
+                                      {description ? <span> · {description}</span> : null}
+                                    </p>
+                                  ) : null}
+                                  <div className="flex min-w-0 items-center gap-2">
+                                    <span className="shrink-0 tabular-nums">
+                                      {new Date(request.timestamp).toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}
+                                    </span>
+                                    <span>·</span>
+                                    <span>{request.statusCode}</span>
+                                    <span>·</span>
+                                    <span>{request.durationMs}ms</span>
+                                    {request.responseLabel ? (
+                                      <>
+                                        <span>·</span>
+                                        <span className="min-w-0 truncate" title={request.responseLabel}>
+                                          {request.responseLabel}
+                                        </span>
+                                      </>
+                                    ) : null}
+                                  </div>
+                                </div>
+                                {reason ? <p className="typo-caption-1 text-label-normal mt-2 break-keep [overflow-wrap:anywhere]">{reason}</p> : null}
+                                {serverResult ? <p className="typo-caption-1 text-label-neutral mt-1 break-keep">{serverResult}</p> : null}
+                                {needsFolderSelection ? (
+                                  <p className="typo-caption-1 mt-2 text-[#945609]">다음 요청에 사용할 더미 폴더 선택 ({request.candidateFolders?.length ?? 0}개)</p>
+                                ) : null}
+                              </Btn>
+                            </Fragment>
                           );
                         })}
                       </div>
@@ -443,7 +565,7 @@ export default function RecentRequestsDrawer(): JSX.Element {
 
             <footer className="border-border-enabled flex shrink-0 items-center justify-between border-t px-5 py-3">
               <span className="typo-caption-1 text-label-neutral" role="status">
-                POST /api · {keyword ? `검색 결과 ${visibleItems.length}건 / 전체 ${requests.length}건` : `총 ${requests.length}건`}
+                {keyword ? `검색 결과 ${visibleItems.length}건 / 전체 ${requests.length}건` : `총 ${requests.length}건`}
               </span>
               {keyword ? (
                 <Btn

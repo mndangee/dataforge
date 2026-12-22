@@ -9,8 +9,9 @@ import { finished } from "node:stream";
 
 import { app } from "electron";
 import { readRequestKeys } from "./request-tran-id";
+import { notifyRequestHistoryChanged } from "./trusted-ipc";
 import { isApiIdentity, type ApiIdentity } from "../../libs/projects/api-identity";
-import type { ProxyRequestRecord } from "../../types/proxy-request";
+import { historyRequestPath, isMockFailure, type ProxyRequestRecord } from "../../types/proxy-request";
 
 import { applyUpstreamSpawnFromConfig, stopUpstreamSpawn } from "./upstream-spawn";
 import {
@@ -18,6 +19,7 @@ import {
   isInterceptGatewayMockPortCollision,
   isInterceptGatewayMockUpstreamCollision,
   readAppProxyConfigDisk,
+  repairLegacyRequestTypes,
 } from "./project-fs";
 
 let gatewayServer: LocalListener | null = null;
@@ -27,10 +29,14 @@ let gatewayLastError: string | undefined;
 export type InterceptGatewayStatus = { listening: boolean; port: number | null; lastError?: string };
 export const MOCK_API_SOURCE_HEADER = "x-dummybridge-api-source";
 
+// 게이트웨이에서 내부 서버로 넘긴 요청은 최종 응답이 끝난 시점에 한 번만 기록한다.
+const internalRequestMarker = randomUUID();
 const recentRequests: ProxyRequestRecord[] = [];
+const HISTORY_VERSION = 2;
 const RECENT_REQUEST_LIMIT = 100;
 const RECENT_REQUEST_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 let requestSequence = 0;
+let currentPage: { key?: string; group: string } | undefined;
 let historyFilePath: string | null = null;
 let historyWriteQueue: Promise<void> = Promise.resolve();
 
@@ -60,7 +66,7 @@ function pruneRecentRequests(requests: ProxyRequestRecord[], now = Date.now()): 
 function queueRecentRequestHistoryWrite(): void {
   if (!historyFilePath) return;
   const filePath = historyFilePath;
-  const snapshot = JSON.stringify({ version: 1, requests: recentRequests }, null, 2);
+  const snapshot = JSON.stringify({ version: HISTORY_VERSION, requests: recentRequests }, null, 2);
   historyWriteQueue = historyWriteQueue
     .catch(() => undefined)
     .then(async () => {
@@ -84,10 +90,22 @@ export async function initializeProxyRequestHistory(): Promise<void> {
     const parsed = JSON.parse(raw) as { version?: unknown; requests?: unknown };
     if (!Array.isArray(parsed.requests)) return;
     const valid = parsed.requests.filter(isProxyRequestRecord);
-    const sanitized = valid.map((row) => ({ ...row, path: URL.parse(row.path, "http://localhost")?.pathname ?? "/" }));
+    const sanitized = valid.map((row) => ({
+      ...row,
+      path: URL.parse(row.path, "http://localhost")?.pathname ?? "/",
+      pageGroup: typeof row.pageGroup === "string" && /^[0-9a-f-]{36}$/i.test(row.pageGroup) ? row.pageGroup : undefined,
+      mockFailure: isMockFailure(row.mockFailure) ? row.mockFailure : undefined,
+    }));
+    // 초기 테스트 빌드에서 남긴 본문 필드는 다음 기록 저장 시 제외한다.
+    for (const row of sanitized) {
+      if ("divisionName" in row) delete row.divisionName;
+    }
     const restored = pruneRecentRequests(sanitized);
+    const upgrade = parsed.version === 1;
+    if (upgrade) await repairLegacyRequestTypes(restored).catch((error) => console.warn("[recent-requests] type repair skipped", error));
     recentRequests.splice(0, recentRequests.length, ...restored);
-    if (restored.length !== parsed.requests.length || valid.some((row, i) => row.path !== sanitized[i].path)) {
+    notifyRequestHistoryChanged();
+    if (upgrade || restored.length !== parsed.requests.length || valid.some((row, i) => row.path !== sanitized[i].path || "divisionName" in row)) {
       queueRecentRequestHistoryWrite();
       await flushProxyRequestHistory();
     }
@@ -101,21 +119,42 @@ export async function flushProxyRequestHistory(): Promise<void> {
   await historyWriteQueue;
 }
 
-function isPostApiRequest(req: http.IncomingMessage): boolean {
-  if ((req.method ?? "GET").toUpperCase() !== "POST") return false;
-  try {
-    return new URL(req.url ?? "/", "http://127.0.0.1").pathname === "/api";
-  } catch {
-    return (req.url ?? "/").split("?", 1)[0] === "/api";
-  }
+// 새로고침은 Referer가 바뀌지 않아도 브라우저가 최상위 문서를 다시 요청한다.
+// 이미지, iframe, 프리로드 및 fetch로 받은 HTML은 화면 전환으로 보지 않는다.
+function isDocumentNavigation(req: http.IncomingMessage): boolean {
+  if (req.method !== "GET" || req.headers["sec-fetch-dest"] !== "document") return false;
+  if (req.headers["sec-fetch-mode"] !== "navigate" || classifyRequest(req) !== "local") return false;
+  return ![req.headers["sec-purpose"], req.headers.purpose].some((value) => /prefetch|prerender/i.test(String(value)));
 }
 
-type RequestOutcome = Omit<ProxyRequestRecord, "id" | "timestamp" | "method" | "path" | "durationMs" | "statusCode">;
+// 화면을 식별할 수 없는 요청도 현재 문서에 묶는다. 주소와 쿼리 값은 저장하지 않는다.
+function getPageGroup(referer: string | undefined): string {
+  const page = referer && URL.parse(referer);
+  let key: string | undefined;
+  if (page && ["http:", "https:"].includes(page.protocol)) {
+    const path = page.pathname.replace(/\/index\.html?$/i, "/").replace(/\/$/, "");
+    key = JSON.stringify([page.origin, path, ...["state", "product", "pageId"].map((name) => page.searchParams.get(name) || "")]);
+  }
+  if (!currentPage || (key && currentPage.key && key !== currentPage.key)) {
+    currentPage = { key, group: randomUUID() };
+  } else if (key && !currentPage.key) {
+    currentPage.key = key;
+  }
+  return currentPage.group;
+}
+
+type RequestOutcome = Omit<ProxyRequestRecord, "id" | "timestamp" | "pageGroup" | "method" | "path" | "durationMs" | "statusCode">;
 type SetRequestOutcome = (outcome: RequestOutcome) => void;
 
 function trackRequest(req: http.IncomingMessage, res: http.ServerResponse): SetRequestOutcome {
-  if (!isPostApiRequest(req)) return () => undefined;
+  const method = req.method ?? "GET";
+  const path = historyRequestPath(method, req.url);
+  if (!path) {
+    if (isDocumentNavigation(req)) currentPage = undefined;
+    return () => undefined;
+  }
   const startedAt = performance.now();
+  const pageGroup = getPageGroup(req.headers.referer);
   let outcome: RequestOutcome = { result: "error" };
 
   const stopTracking = finished(res, { readable: false }, (error) => {
@@ -125,10 +164,11 @@ function trackRequest(req: http.IncomingMessage, res: http.ServerResponse): SetR
     requestSequence += 1;
     recentRequests.unshift({
       ...outcome,
+      pageGroup,
       id: `${timestamp.getTime()}-${requestSequence}`,
       timestamp: timestamp.toISOString(),
-      method: "POST",
-      path: "/api",
+      method,
+      path,
       // 헤더를 보내기 전에 클라이언트가 연결을 닫으면 기록에만 499를 사용한다.
       statusCode: res.headersSent ? res.statusCode : 499,
       durationMs,
@@ -137,10 +177,16 @@ function trackRequest(req: http.IncomingMessage, res: http.ServerResponse): SetR
     const pruned = pruneRecentRequests(recentRequests);
     recentRequests.splice(0, recentRequests.length, ...pruned);
     queueRecentRequestHistoryWrite();
+    notifyRequestHistoryChanged();
   });
   return (next) => {
     outcome = next;
   };
+}
+
+export function trackDirectMockRequest(req: http.IncomingMessage, res: http.ServerResponse): SetRequestOutcome | undefined {
+  if (req.headers["x-dummybridge-internal"] === internalRequestMarker || !historyRequestPath(req.method, req.url)) return;
+  return trackRequest(req, res);
 }
 
 export function getRecentProxyRequests(): ProxyRequestRecord[] {
@@ -148,8 +194,10 @@ export function getRecentProxyRequests(): ProxyRequestRecord[] {
 }
 
 export async function clearRecentProxyRequests(): Promise<void> {
+  currentPage = undefined;
   recentRequests.splice(0, recentRequests.length);
   queueRecentRequestHistoryWrite();
+  notifyRequestHistoryChanged();
   await flushProxyRequestHistory();
 }
 
@@ -183,6 +231,7 @@ function fetchMockResponse(
 ): Promise<MockServerResponse | null> {
   const headers = { ...clientReq.headers } as Record<string, string | string[] | undefined>;
   headers.host = `127.0.0.1:${mockPort}`;
+  headers["x-dummybridge-internal"] = internalRequestMarker;
   return new Promise((resolve, reject) => {
     const req = httpRequest(
       {
@@ -229,8 +278,7 @@ function forwardToUpstream(
   body: Buffer,
   upstreamPort: number,
   setOutcome: SetRequestOutcome,
-  tranId?: string,
-  selection?: { apiName?: string; candidateFolders: Array<{ folderName: string; name: string }> },
+  details: Omit<RequestOutcome, "result">,
 ): void {
   const headers = { ...clientReq.headers } as Record<string, string | string[] | undefined>;
   headers.host = `127.0.0.1:${upstreamPort}`;
@@ -238,10 +286,6 @@ function forwardToUpstream(
   // 무한 루프를 막기 위해 "업스트림에서는 다시 전달하지 말라"는 힌트를 준다.
   headers["x-dataforge-bypass"] = "1";
 
-  const details = {
-    ...(tranId ? { tranId } : {}),
-    ...(selection ? { selectionRequired: true, candidateFolders: selection.candidateFolders, apiName: selection.apiName } : {}),
-  };
   setOutcome({ result: "upstream", ...details });
   const p = httpRequest(
     {
@@ -301,18 +345,36 @@ async function handleInterceptClient(
   setOutcome: SetRequestOutcome,
 ): Promise<void> {
   const access = classifyRequest(clientReq);
-  if (access === "denied" || (access === "linked" && !mockEnabled)) return denyRequest(clientReq, clientRes);
+  if (access === "denied" || (access === "linked" && !mockEnabled)) {
+    setOutcome({ result: "error", mockFailure: access === "denied" ? "denied" : "disabled" });
+    return denyRequest(clientReq, clientRes);
+  }
   const body = await readRequestBody(clientReq, clientRes);
-  if (body === null) return;
+  if (body === null) {
+    setOutcome({ result: "error", mockFailure: "too-large" });
+    return;
+  }
   const mock = mockEnabled && shouldTryMock(clientReq) ? await fetchMockResponse(clientReq, body, mockPort) : null;
-  if (access === "linked" && (!mock || mock.statusCode === 404 || mock.statusCode === 403)) return denyRequest(clientReq, clientRes);
   const responseHeaders = { ...mock?.headers };
+  const failure = takeMockMetadata(responseHeaders, "mock-failure");
+  const mockFailure = isMockFailure(failure) ? failure
+    : !mockEnabled ? "disabled"
+    : !mock ? "mock-unavailable"
+    : mock.statusCode === 403 ? "denied"
+    : mock.statusCode === 413 ? "too-large"
+    : mock.statusCode >= 400 ? "internal"
+    : undefined;
+  if (access === "linked" && (!mock || mock.statusCode === 404 || mock.statusCode === 403)) {
+    setOutcome({ result: "error", mockFailure });
+    return denyRequest(clientReq, clientRes);
+  }
   let tranId = takeMockMetadata(responseHeaders, "tran-id");
-  if (tranId === undefined && isPostApiRequest(clientReq)) {
+  if (tranId === undefined && historyRequestPath(clientReq.method, clientReq.url)) {
     const url = URL.parse(clientReq.url ?? "/", "http://127.0.0.1");
     tranId = (await readRequestKeys(clientReq.headers, url, body)).tranId;
   }
   if (clientRes.destroyed) return;
+  const details = { tranId, mockFailure };
   let selection: { apiName?: string; candidateFolders: Array<{ folderName: string; name: string }> } | undefined;
 
   if (mock) {
@@ -354,13 +416,13 @@ async function handleInterceptClient(
         }
       }
       setOutcome({
-        result: "mock",
-        ...(tranId ? { tranId } : {}),
+        result: mockFailure ? "error" : "mock",
+        ...details,
         ...(responseLabel ? { responseLabel } : {}),
         ...(apiName ? { apiName } : {}),
         ...(responseValue ? { responseValue } : {}),
         ...(apiSource !== undefined ? { apiSource } : {}),
-        editorType,
+        editorType: mockFailure ? undefined : editorType,
       });
       clientRes.writeHead(mock.statusCode, responseHeaders);
       clientRes.end(mock.body);
@@ -368,7 +430,10 @@ async function handleInterceptClient(
     }
   }
 
-  forwardToUpstream(clientReq, clientRes, body, upstreamPort, setOutcome, tranId, selection);
+  forwardToUpstream(clientReq, clientRes, body, upstreamPort, setOutcome, {
+    ...details,
+    ...(selection ? { selectionRequired: true, candidateFolders: selection.candidateFolders, apiName: selection.apiName } : {}),
+  });
 }
 
 export async function applyInterceptGatewayFromConfig(): Promise<void> {
@@ -405,7 +470,7 @@ export async function applyInterceptGatewayFromConfig(): Promise<void> {
     void handleInterceptClient(req, res, mockEnabled, mockPort, upstreamPort, setOutcome).catch((err: unknown) => {
       if (res.destroyed) return;
       gatewayLastError = err instanceof Error ? err.message : String(err);
-      setOutcome({ result: "error", error: gatewayLastError });
+      setOutcome({ result: "error", mockFailure: "internal", error: gatewayLastError });
       if (res.headersSent) {
         res.destroy();
         return;

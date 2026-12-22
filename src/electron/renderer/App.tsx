@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import RootLayout from '../../app/layout'
-import HomePage from '../../app/page'
+import HomePage, { type HomeProxyConnectionState } from '../../app/page'
+import Btn from '../../components/common/Btn'
 import LicensesPage from '../../app/licenses/page'
 import ProjectPage from '../../app/project/page'
 import ProjectApiPage from '../../app/api/page'
@@ -9,6 +10,7 @@ import ApiJsonPage from '../../app/api/json/page'
 import { getAppSearchParams, navigateApp } from "../../libs/app-navigation";
 import {
   getSavedApiResponsesForProjectApi,
+  getStoredProjects,
   hydrateProjects,
   PROJECT_APIS_CHANGED_EVENT,
   PROJECT_API_RESPONSES_CHANGED_EVENT,
@@ -51,6 +53,7 @@ function App(): React.JSX.Element {
   const [locationKey, setLocationKey] = useState(getLocationKey)
   const [apiLoadState, setApiLoadState] = useState<"loading" | "ready" | "failed">("loading");
   const [, setProjectsRevision] = useState(0);
+  const [proxyConnectionState, setProxyConnectionState] = useState<HomeProxyConnectionState>("disconnected");
 
   useEffect(() => {
     const refreshProjectRoutes = (): void => setProjectsRevision((revision) => revision + 1);
@@ -74,17 +77,6 @@ function App(): React.JSX.Element {
 
   const navigate = useCallback((path: string) => {
     navigateApp(path)
-  }, [])
-
-  // path 모드: 초기 로드 시 #home, #licenses 등 해시가 있으면 path로 치환해 URL 정리
-  useEffect(() => {
-    if (!useHashFallback && window.location.hash) {
-      const hashPath = window.location.hash.slice(1).trim() || 'home'
-      const path = hashPath === 'home' ? '/' : `/${hashPath}`
-      window.history.replaceState(null, '', path)
-      setRoute(hashPath === 'home' ? 'home' : pathnameToRoute(path))
-      setLocationKey(getLocationKey())
-    }
   }, [])
 
   useEffect(() => {
@@ -196,8 +188,30 @@ function App(): React.JSX.Element {
     page = <LicensesPage />;
   } else if (projectMatch) {
     page = <ProjectPage projectSlug={projectSlug} />;
+  } else if (apiLoadState === "loading") {
+    // 최초 로딩 화면을 목록이 준비될 때까지 유지한다. 홈 재방문 시에는 이 경로를 거치지 않는다.
+    return (
+      <div className="startup-screen" role="status" aria-live="polite">
+        <div className="startup-screen__content"><span className="startup-screen__spinner" />DummyBridge를 여는 중…</div>
+      </div>
+    );
+  } else if (apiLoadState === "failed") {
+    page = (
+      <div className="flex flex-1 flex-col items-center justify-center gap-4">
+        <p role="alert">더미 폴더를 불러오지 못했습니다.</p>
+        <Btn category="secondary" size="medium" width={160} onClick={() => window.location.reload()}>다시 시도</Btn>
+      </div>
+    );
   } else {
-    page = <HomePage key={locationKey} />;
+    // 폴더 변경 이벤트는 App에서 구독한다. 홈을 열 때 모든 폴더의 JSON을 다시 읽지 않는다.
+    page = (
+      <HomePage
+        key={locationKey}
+        projects={getStoredProjects()}
+        proxyConnectionState={proxyConnectionState}
+        setProxyConnectionState={setProxyConnectionState}
+      />
+    );
   }
   return <RootLayout>{page}</RootLayout>;
 }
