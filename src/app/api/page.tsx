@@ -5,6 +5,7 @@ import Btn from "@/components/common/Btn";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 // Components
+import ApiTabs from "@/components/api/ApiTabs";
 import ApiExplorerHeader from "@/components/api/ApiExplorerHeader";
 import ApiResponseLatencyField from "@/components/api/ApiResponseLatencyField";
 import ApiResponseSection from "@/components/api/ApiResponseSection";
@@ -161,6 +162,7 @@ export default function ProjectApiPage({ api }: { api: ProjectApi }): React.JSX.
           anchorMain
         />
         <NoticeModal isOpen={deleteErrorNotice.open} onClose={() => setDeleteErrorNotice({ open: false, message: "" })} message={deleteErrorNotice.message} anchorMain />
+        <ApiTabs api={api} />
         <main ref={mainScrollRef} className="min-h-0 min-w-0 flex-1 overflow-auto">
           <div className="border-border-enabled bg-background-white border-b">
             <div className="mx-auto w-full max-w-[1600px] px-6 pt-6">
