@@ -1,3 +1,4 @@
+import type { FolderDeleteResult, FolderDeleteTarget } from "@/types/folder-deletion";
 import { applyMockSelectionChange, coerceResponseValues, forgetMockFolder, type MockSelectionChange } from "./mock-selection";
 import { legacyApiId, type ApiIdentity, type ProjectApi } from "./api-identity";
 import type { ProxyRequestRecord } from "@/types/proxy-request";
@@ -351,6 +352,14 @@ export const OPEN_CREATE_PROJECT_MODAL_EVENT = "open-create-project-modal";
 export type OpenCreateProjectModalDetail = { anchorMain?: boolean };
 
 let projectsCache: Project[] | null = null;
+let folderListGeneration = 0;
+
+// 삭제 전에 시작한 목록 조회가 늦게 끝나도 이미 사라진 폴더를 다시 표시하지 않는다.
+async function reloadProjectList(disk: ProjectsDiskApi): Promise<void> {
+  const generation = folderListGeneration;
+  const list = (await disk.list()) as ManifestLike[];
+  if (generation === folderListGeneration) projectsCache = list.map(manifestToProject);
+}
 
 /** 디스크에서 읽은 API 목록 캐시 (projectId → 엔드포인트) */
 const diskEndpointsCache: Record<string, ApiEndpoint[]> = {};
@@ -397,7 +406,7 @@ interface ProjectsDiskApi {
   onImportProgress?: (listener: (progress: ProjectImportProgress) => void) => () => void;
   migrateFromLegacy: (legacy: unknown[]) => Promise<unknown>;
   getRootPath: () => Promise<unknown>;
-  deleteFolder: (folderName: string) => Promise<unknown>;
+  deleteFolders: (targets: FolderDeleteTarget[]) => Promise<FolderDeleteResult>;
   listApis: (folderName: string) => Promise<unknown>;
   addApi: (folderName: string, payload: { method: string; tran: string; description: string; name: string }) => Promise<unknown>;
   updateApi: (folderName: string, apiId: string, payload: { method: string; tran: string; description: string; name: string }) => Promise<unknown>;
@@ -481,7 +490,7 @@ function isFullProjectsDiskApi(x: unknown): x is ProjectsDiskApi {
     typeof p.cancelImport === "function" &&
     typeof p.migrateFromLegacy === "function" &&
     typeof p.getRootPath === "function" &&
-    typeof p.deleteFolder === "function" &&
+    typeof p.deleteFolders === "function" &&
     typeof p.listApis === "function" &&
     typeof p.addApi === "function" &&
     typeof p.updateApi === "function" &&
@@ -517,7 +526,7 @@ function getProjectsApi(): ProjectsDiskApi | null {
     cancelImport: (sessionId) => ipc.invoke("project-fs:cancelImport", sessionId),
     migrateFromLegacy: (legacy) => ipc.invoke("project-fs:migrateFromLegacy", legacy),
     getRootPath: () => ipc.invoke("project-fs:getRootPath"),
-    deleteFolder: (folderName) => ipc.invoke("project-fs:delete", folderName),
+    deleteFolders: (targets) => ipc.invoke("project-fs:deleteFolders", targets) as Promise<FolderDeleteResult>,
     listApis: (folderName) => ipc.invoke("project-fs:listApis", folderName),
     addApi: (folderName, payload) => ipc.invoke("project-fs:addApi", folderName, payload),
     updateApi: (folderName, apiId, payload) => ipc.invoke("project-fs:updateApi", folderName, apiId, payload),
@@ -1149,19 +1158,21 @@ export async function deleteSavedApiResponse({ project, endpoint }: ProjectApi, 
   }
 }
 
+function cachedEndpoints(projectId: string): readonly ApiEndpoint[] {
+  if (Object.hasOwn(diskEndpointsCache, projectId)) return diskEndpointsCache[projectId] ?? [];
+  if (typeof window === "undefined" || getProjectsApi()) return [];
+  const rows = readBrowserApisRows(projectId).map(diskRowToEndpoint);
+  diskEndpointsCache[projectId] = rows;
+  return rows;
+}
+
+export function getProjectApiCount(projectId: string): number {
+  return cachedEndpoints(projectId).length;
+}
+
 /** 디스크·브라우저에 저장된 API 목록 (데모/mock 폴백 없음). 등록일(`createdAt`) 오름차순. */
 export function getEndpointsForProject(projectId: string): ApiEndpoint[] {
-  let list: ApiEndpoint[];
-  if (Object.prototype.hasOwnProperty.call(diskEndpointsCache, projectId)) {
-    list = diskEndpointsCache[projectId] ?? [];
-  } else if (typeof window !== "undefined" && !getProjectsApi()) {
-    const rows = readBrowserApisRows(projectId);
-    diskEndpointsCache[projectId] = rows.map(diskRowToEndpoint);
-    list = diskEndpointsCache[projectId] ?? [];
-  } else {
-    return [];
-  }
-  return [...list].sort(compareEndpointsByCreatedAt);
+  return [...cachedEndpoints(projectId)].sort(compareEndpointsByCreatedAt);
 }
 
 export async function refreshProjectApisFromDisk(projectId: string): Promise<void> {
@@ -1286,7 +1297,7 @@ export async function addProjectApiEndpoint(
   const res = await ipcInvokeDisk(() => disk.addApi(folder, input), "add-failed");
   if (!res.ok) return { ok: false, error: res.error };
   try {
-    projectsCache = ((await disk.list()) as unknown[]).map((m) => manifestToProject(m as ManifestLike));
+    await reloadProjectList(disk);
   } catch {
     /* keep cache */
   }
@@ -1355,7 +1366,7 @@ export async function updateProjectApiEndpoint(
   const res = await ipcInvokeDisk(() => disk.updateApi(folder, apiId, input), "update-failed");
   if (!res.ok) return { ok: false, error: res.error };
   try {
-    projectsCache = ((await disk.list()) as unknown[]).map((m) => manifestToProject(m as ManifestLike));
+    await reloadProjectList(disk);
   } catch {
     /* keep */
   }
@@ -1392,7 +1403,7 @@ export async function syncProjectApisFromMetadata(
       const res = raw as { ok?: boolean; updated?: number; skipped?: string[]; error?: string };
       if (!res.ok) return { ok: false, error: res.error ?? "sync-failed" };
       try {
-        projectsCache = ((await disk.list()) as unknown[]).map((m) => manifestToProject(m as ManifestLike));
+        await reloadProjectList(disk);
       } catch {
         /* keep */
       }
@@ -1463,7 +1474,7 @@ export async function clearProjectApiMetadataSources(
   try {
     const result = await disk.clearApiMetadataSources(folderName) as { ok?: boolean; cleared?: boolean; error?: string };
     if (!result.ok) return { ok: false, error: result.error ?? "clear-failed" };
-    projectsCache = ((await disk.list()) as unknown[]).map((manifest) => manifestToProject(manifest as ManifestLike));
+    await reloadProjectList(disk);
     notifyProjectsChanged();
     return { ok: true, cleared: result.cleared === true };
   } catch (error) {
@@ -1491,7 +1502,7 @@ export async function deleteProjectApiEndpoint(projectId: string, apiId: string)
   const res = await ipcInvokeDisk(() => disk.deleteApi(folder, apiId), "delete-failed");
   if (!res.ok) return { ok: false, error: res.error };
   try {
-    projectsCache = ((await disk.list()) as unknown[]).map((m) => manifestToProject(m as ManifestLike));
+    await reloadProjectList(disk);
   } catch {
     /* keep */
   }
@@ -1523,6 +1534,7 @@ export async function hydrateProjects(): Promise<void> {
   hydrateInFlight = (async () => {
     const disk = getProjectsApi();
     if (disk) {
+      const generation = folderListGeneration;
       let list = (await disk.list()) as unknown[];
       const legacy = readLegacyList();
       if (legacy.length || !list.length) {
@@ -1542,6 +1554,7 @@ export async function hydrateProjects(): Promise<void> {
           if (result.count) list = (await disk.list()) as unknown[];
         }
       }
+      if (generation !== folderListGeneration) return;
       projectsCache = list.map((m) => manifestToProject(m as ManifestLike));
     } else {
       const legacyMap = readBrowserLinkedClientsMap();
@@ -1646,22 +1659,17 @@ export async function getProxyDiagnostics(): Promise<ProxyDiagnostics | null> {
   }
 }
 
-export async function getRecentProxyRequests(): Promise<ProxyRequestRecord[]> {
-  if (typeof window === "undefined") return [];
-  const disk = window.api?.projects as { getRecentProxyRequests?: () => Promise<ProxyRequestRecord[]> } | undefined;
-  if (disk && typeof disk.getRecentProxyRequests === "function") {
-    try {
-      return await disk.getRecentProxyRequests();
-    } catch {
-      return [];
-    }
-  }
-  const ipc = window.electron?.ipcRenderer;
-  if (!ipc || typeof ipc.invoke !== "function") return [];
+/** 조회 실패와 정상적인 빈 기록을 구분해, 일시적 오류로 화면의 기록이 사라지지 않게 한다. */
+export async function getRecentProxyRequests(): Promise<ProxyRequestRecord[] | null> {
+  if (typeof window === "undefined") return null;
   try {
-    return await ipc.invoke("mock-proxy:recentRequests") as ProxyRequestRecord[];
+    const projects = window.api?.projects;
+    const result = projects?.getRecentProxyRequests
+      ? await projects.getRecentProxyRequests()
+      : await window.electron?.ipcRenderer?.invoke("mock-proxy:recentRequests");
+    return Array.isArray(result) ? result : null;
   } catch {
-    return [];
+    return null;
   }
 }
 
@@ -2026,6 +2034,7 @@ export async function resetAllUserData(): Promise<
         }
       }
     }
+    folderListGeneration += 1;
     projectsCache = [];
     for (const key of Object.keys(diskEndpointsCache)) delete diskEndpointsCache[key];
     for (const key of Object.keys(savedResponsesCache)) delete savedResponsesCache[key];
@@ -2090,6 +2099,7 @@ export function formatDeleteProjectUserError(codeOrMessage: string): string {
   const ko: Record<string, string> = {
     "not-found": "더미 폴더를 찾을 수 없습니다.",
     "no-folder": "디스크에 연결된 폴더 정보가 없어 삭제할 수 없습니다.",
+    "folder-changed": "같은 위치에 다른 폴더가 있어 삭제하지 않았습니다.",
     "invalid-folder": "삭제할 수 없는 더미 폴더입니다.",
     "io-error": "파일 삭제 중 오류가 발생했습니다.",
     "delete-failed": "삭제에 실패했습니다.",
@@ -2132,7 +2142,7 @@ export async function addProject(input: { name: string; description: string; isF
       }
       const created = manifestToProject(res.project);
       try {
-        projectsCache = ((await disk.list()) as unknown[]).map((m) => manifestToProject(m as ManifestLike));
+        await reloadProjectList(disk);
       } catch {
         projectsCache = [...getStoredProjects(), created];
       }
@@ -2160,65 +2170,79 @@ export async function addProject(input: { name: string; description: string; isF
 }
 
 /** 선택한 폴더의 삭제 결과를 모아 목록과 구독 화면에 한 번만 반영한다. */
-export async function deleteProjects(projectIds: string[]): Promise<{ deletedCount: number; failures: { name: string; error: string }[] }> {
+export async function deleteProjects(projectIds: string[]): Promise<{
+  deletedCount: number;
+  missingCount: number;
+  failures: { name: string; error: string }[];
+  warnings: string[];
+}> {
   const disk = getProjectsApi();
   const projectsById = new Map(getStoredProjects().map((project) => [project.id, project]));
-  const deletedIds = new Set<string>();
+  const targets: FolderDeleteTarget[] = [];
   const failures: { name: string; error: string }[] = [];
+  const warnings: string[] = [];
   for (const id of new Set(projectIds)) {
     const project = projectsById.get(id);
-    if (!project) {
-      failures.push({ name: id, error: "not-found" });
+    if (!project || (disk && !project.folderName)) {
+      failures.push({ name: project?.name ?? id, error: project ? "no-folder" : "not-found" });
       continue;
     }
-    if (disk) {
-      if (!project.folderName) {
-        failures.push({ name: project.name, error: "no-folder" });
-        continue;
-      }
-      try {
-        const result = (await disk.deleteFolder(project.folderName)) as { ok?: boolean; error?: string };
-        if (!result?.ok) {
-          failures.push({ name: project.name, error: result?.error ?? "delete-failed" });
-          continue;
-        }
-      } catch (error) {
-        failures.push({ name: project.name, error: error instanceof Error ? error.message : String(error) });
-        continue;
-      }
-    }
-    deletedIds.add(id);
+    targets.push({ id, folderName: project.folderName ?? id });
   }
 
-  if (deletedIds.size > 0) {
-    const remaining = getStoredProjects().filter((project) => !deletedIds.has(project.id));
-    if (!disk) {
-      const apis = readAllBrowserApisMap();
-      const responses = readAllBrowserResponsesMap();
-      const clients = readBrowserLinkedClientsMap();
-      const config = readBrowserAppProxyConfig();
-      for (const id of deletedIds) {
-        delete apis[id];
-        delete responses[id];
-        delete clients[id];
-        forgetMockFolder(config, id, projectsById.get(id)?.folderName ?? id);
-      }
-      writeAllBrowserApisMap(apis);
-      writeAllBrowserResponsesMap(responses);
-      writeBrowserLinkedClientsMap(clients);
-      writeBrowserAppProxyConfig(config);
-      writeLegacyList(remaining);
+  let deletedCount = 0;
+  let missingCount = 0;
+  const removed = new Set<string>();
+  if (disk) {
+    try {
+      const result = await disk.deleteFolders(targets);
+      deletedCount = result.deleted.length;
+      missingCount = result.missing.length;
+      for (const id of [...result.deleted, ...result.missing]) removed.add(id);
+      for (const { id, error } of result.failures) failures.push({ name: projectsById.get(id)?.name ?? id, error });
+      if (result.settingsWarning) warnings.push("삭제된 폴더의 연결 설정을 정리하지 못했습니다. 연결 설정을 확인해 주세요.");
+    } catch {
+      warnings.push("삭제 결과를 받지 못했습니다. 폴더 목록을 확인해 주세요.");
     }
+
+    folderListGeneration += 1;
+    try {
+      await reloadProjectList(disk);
+    } catch {
+      warnings.push("폴더 목록을 다시 읽지 못해 확인된 삭제 결과만 반영했습니다.");
+      projectsCache = getStoredProjects().filter((project) => !removed.has(project.id));
+    }
+    const remaining = new Set(getStoredProjects().map((project) => project.id));
+    for (const id of projectsById.keys()) if (!remaining.has(id)) removed.add(id);
+  } else {
+    const apis = readAllBrowserApisMap();
+    const responses = readAllBrowserResponsesMap();
+    const clients = readBrowserLinkedClientsMap();
+    const config = readBrowserAppProxyConfig();
+    for (const { id, folderName } of targets) {
+      removed.add(id);
+      delete apis[id];
+      delete responses[id];
+      delete clients[id];
+      forgetMockFolder(config, id, folderName);
+    }
+    writeAllBrowserApisMap(apis);
+    writeAllBrowserResponsesMap(responses);
+    writeBrowserLinkedClientsMap(clients);
+    writeBrowserAppProxyConfig(config);
+    const remaining = getStoredProjects().filter((project) => !removed.has(project.id));
+    writeLegacyList(remaining);
     projectsCache = remaining;
-    for (const id of deletedIds) {
-      delete diskEndpointsCache[id];
-      delete savedResponsesCache[id];
-    }
-    notifyProjectsChanged();
-    notifyProjectApisChanged();
-    notifySavedApiResponsesChanged();
+    deletedCount = removed.size;
   }
-  return { deletedCount: deletedIds.size, failures };
+  for (const id of removed) {
+    delete diskEndpointsCache[id];
+    delete savedResponsesCache[id];
+  }
+  notifyProjectsChanged();
+  notifyProjectApisChanged();
+  notifySavedApiResponsesChanged();
+  return { deletedCount, missingCount, failures, warnings };
 }
 
 export async function updateProjectFavorite(projectId: string, isFavorite: boolean): Promise<void> {
@@ -2228,7 +2252,7 @@ export async function updateProjectFavorite(projectId: string, isFavorite: boole
     const folderName = p?.folderName;
     if (folderName) {
       await disk.updateFavorite({ folderName, isFavorite });
-      projectsCache = ((await disk.list()) as unknown[]).map((m) => manifestToProject(m as ManifestLike));
+      await reloadProjectList(disk);
     } else {
       const list = getStoredProjects().map((x) => (x.id === projectId ? { ...x, isFavorite } : x));
       projectsCache = list;
@@ -2242,6 +2266,7 @@ export async function updateProjectFavorite(projectId: string, isFavorite: boole
 }
 
 export type ProjectImportSummary = {
+  refresh?: { added: number; updated: number; unchanged: number };
   detectedFormat: "dataforge-project" | "server-dump" | "grouped-json" | "plain-json";
   projectCount?: number;
   projectNames?: string[];
@@ -2259,6 +2284,7 @@ export type ProjectImportSummary = {
 };
 
 export type ProjectImportFileResult = {
+  change?: "updated" | "unchanged";
   fileName: string;
   status: "imported" | "skipped" | "failed";
   reason?: string;
@@ -2324,7 +2350,7 @@ export async function executeSharedProjectImport(
     if (!raw.ok || !raw.project) return { ok: false, error: raw.error ?? "import-failed" };
     const project = manifestToProject(raw.project);
     const projects = raw.projects?.map(manifestToProject) ?? [project];
-    projectsCache = ((await disk.list()) as unknown[]).map((m) => manifestToProject(m as ManifestLike));
+    await reloadProjectList(disk);
     await refreshAllProjectApisFromDisk();
     notifyProjectsChanged();
     return { ok: true, project, projects, summary: raw.summary };
@@ -2344,7 +2370,7 @@ export async function importSharedProject(): Promise<{ ok: boolean; error?: stri
   if (!disk) return { ok: false, error: "electron-only" };
   const res = (await disk.import()) as { ok: boolean; error?: string; summary?: ProjectImportSummary };
   if (!res.ok) return { ok: false, error: res.error };
-  projectsCache = ((await disk.list()) as unknown[]).map((m) => manifestToProject(m as ManifestLike));
+  await reloadProjectList(disk);
   await refreshAllProjectApisFromDisk();
   notifyProjectsChanged();
   return { ok: true, summary: res.summary };

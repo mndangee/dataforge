@@ -39,6 +39,18 @@ async function seedFolder(profile, slug, name, extra = []) {
   const byApiName = { sharedApi: [row], "DEMO.LEGACY": [{ ...row, configuration: JSON.stringify({ owner: name + " legacy" }) }] };
   if (slug === "alpha") byApiName.soloApi = [{ ...row, configuration: JSON.stringify({ owner: "Solo" }) }];
   if (slug === "beta") {
+    byApiName.conditionApi = [
+      row,
+      {
+        ...row, id: "saved-import", value: "saved-import", editorType: "test", label: "Imported option",
+        description: "가져온 파일: DEMO.CONDITION/mode/show.json", folderCondition: true, queryParams: { mode: "show" },
+        configuration: JSON.stringify({ owner: "Imported" }),
+      },
+      {
+        ...row, id: "saved-user", value: "saved-user", editorType: "test", label: "Manual option",
+        description: "직접 추가", queryParams: { mode: "manual" }, configuration: JSON.stringify({ owner: "User" }),
+      },
+    ];
     byApiName.detailApi = [
       { ...row, label: "Detail default", configuration: JSON.stringify({ owner: "Detail default" }) },
       { ...row, id: "detail-test", value: "detail-test", editorType: "test", label: "Detail test", configuration: JSON.stringify({ owner: "Detail test" }) },
@@ -78,6 +90,46 @@ async function getPorts() {
   }
 }
 
+function checkRestoredTypes(history) {
+  assert.equal(history.find((row) => row.id === "previous-import")?.editorType, "default", "구버전 폴더의 조건 응답");
+  assert.equal(history.find((row) => row.id === "previous-user")?.editorType, "test", "직접 만든 테스트 응답 유지");
+}
+
+async function verifyBrowserNavigation(call, clientPort) {
+  const { BrowserWindow } = await import("electron");
+  const browser = new BrowserWindow({ show: false, webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false } });
+  const run = (script) => browser.webContents.executeJavaScript(script);
+  const request = async () => {
+    const previous = (await call("getRecentProxyRequests"))[0].id;
+    const status = await run(`fetch("/api", { method: "POST", headers: { "x-tran-id": "DEMO.SOLO" } })
+      .then(async (response) => { await response.text(); return response.status; })`);
+    assert.equal(status, 200);
+    const [record] = await call("getRecentProxyRequests");
+    assert.notEqual(record.id, previous);
+    assert.equal(record.tranId, "DEMO.SOLO");
+    assert.ok(record.pageGroup);
+    return record.pageGroup;
+  };
+  try {
+    await browser.loadURL(`http://127.0.0.1:${clientPort}/screen?state=Start`);
+    const before = await request();
+    assert.equal(await request(), before, "연속 호출은 한 묶음");
+    await run('fetch("/screen?part=1").then(response => response.text())');
+    assert.equal(await request(), before, "HTML을 fetch로 받아도 화면 전환 아님");
+    const loaded = once(browser.webContents, "did-finish-load");
+    browser.reload();
+    await loaded;
+    const after = await request();
+    assert.notEqual(before, after, "같은 주소에서 새로고침");
+    assert.equal(await request(), after, "새로고침 이후 첫 요청만 구분");
+    await run("history.pushState({}, '', '?state=Detail')");
+    assert.notEqual(await request(), after, "문서를 다시 받지 않는 화면 전환");
+    console.log("Chromium 연속 호출·HTML 요청·새로고침·화면 전환 검증 통과");
+  } finally {
+    browser.destroy();
+  }
+}
+
 async function verifyRequestTranIds(call, clientPort, mockPort, upstreamPort) {
   const other = "DEMO.SOLO";
   const header = (id) => JSON.stringify({ tranId: id });
@@ -85,6 +137,11 @@ async function verifyRequestTranIds(call, clientPort, mockPort, upstreamPort) {
   const upstream = createHttpServer(async (req, res) => {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
+    if (req.url.startsWith("/screen?")) {
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
+      res.end("<!doctype html><title>History</title>");
+      return;
+    }
     res.end(JSON.stringify({ body: Buffer.concat(chunks).toString(), header: req.headers.header }));
   });
   const update = async (config) => assert.ok((await call("setAppProxyConfig", config)).ok);
@@ -93,7 +150,9 @@ async function verifyRequestTranIds(call, clientPort, mockPort, upstreamPort) {
     const previous = (await call("getRecentProxyRequests"))[0]?.id;
     const response = await fetch(`http://127.0.0.1:${clientPort}${path}`, { method: "POST", ...options });
     const text = await response.text();
-    assert.equal(response.headers.has("x-dummybridge-tran-id"), false, name);
+    for (const key of ["tran-id", "mock-failure", "division"]) {
+      assert.equal(response.headers.has("x-dummybridge-" + key), false, name);
+    }
     const [record] = await call("getRecentProxyRequests");
     assert.notEqual(record?.id, previous, name);
     assert.equal(record.path, "/api", name);
@@ -126,23 +185,99 @@ async function verifyRequestTranIds(call, clientPort, mockPort, upstreamPort) {
       assert.equal(record.tranId, expected, name);
     }
 
+    checkRestoredTypes(await call("getRecentProxyRequests"));
+    for (const [mode, owner, type] of [["show", "Imported", "default"], ["manual", "User", "test"]]) {
+      const { record, text } = await post("response-source", { headers: { header: header("DEMO.CONDITION") } }, { mode });
+      assert.equal(JSON.parse(text).responseMessage.body.owner, owner);
+      assert.equal(record.editorType, type, owner);
+    }
+
+    const fromPage = async (route, tran = other) => {
+      const { record } = await post("page", {
+        headers: { referer: "http://localhost/" + route },
+        body: JSON.stringify({ requestMessage: { header: { tranId: tran, pageId: "" }, body: { __divisionName: "not-in-history" } } }),
+      });
+      assert.ok(record.pageGroup);
+      assert.equal(record.result, "mock");
+      assert.ok(!JSON.stringify(record).includes("not-in-history"));
+      return record.pageGroup;
+    };
+    const first = await fromPage("sample/?state=Start&debug=1");
+    assert.equal(await fromPage("sample/index.html?debug=0&state=Start", tranId), first, "같은 페이지에서 여러 트랜 호출");
+    const second = await fromPage("sample/?state=Detail");
+    const third = await fromPage("sample/?state=Detail&product=not-in-history");
+    const fourth = await fromPage("other/?state=Detail&product=not-in-history");
+    const back = await fromPage("sample/?state=Start");
+    assert.equal(new Set([first, second, third, fourth, back]).size, 5, "화면, 상품, 경로 변경과 이전 화면 재방문 구분");
+    const empty = await post("empty", { headers: { header: header("DEMO.JSON") } });
+    assert.equal(empty.record.mockFailure, "no-response");
+    const badJson = await post("invalid-json", { headers: { header: header("DEMO.INVALID") } });
+    assert.equal(badJson.status, 500);
+    assert.equal(badJson.record.result, "error");
+    assert.equal(badJson.record.mockFailure, "invalid-json");
+    const intentionalError = await post("error-response", { headers: { header: header("DEMO.ERROR") } });
+    assert.equal(intentionalError.record.result, "mock");
+    assert.equal(intentionalError.record.editorType, "error");
+    assert.equal(intentionalError.record.mockFailure, undefined);
     const miss = await post("unknown", { headers: { header: header("DEMO.UNKNOWN") }, body: body(other) });
     assert.equal(miss.record.result, "upstream");
+    assert.equal(miss.record.mockFailure, "unknown-tran");
     assert.equal(miss.record.tranId, "DEMO.UNKNOWN");
     assert.deepEqual(JSON.parse(miss.text), { body: body(other), header: header("DEMO.UNKNOWN") });
     const invalid = await post("invalid", { headers: { header: "{", referer: `http://localhost/page?tranId=${tranId}` }, body: "{broken" });
     assert.equal(invalid.record.result, "upstream");
+    assert.equal(invalid.record.mockFailure, "missing-key");
     assert.equal(invalid.record.tranId, undefined);
     assert.equal(JSON.parse(invalid.text).body, "{broken");
+    await verifyBrowserNavigation(call, clientPort);
 
-    const direct = await fetch(`http://127.0.0.1:${mockPort}/api`, { method: "POST", headers: { header: header(other) } });
-    assert.equal((await direct.json()).responseMessage.body.owner, "Solo");
-    const legacyPath = await fetch(`http://127.0.0.1:${clientPort}/vd/data/${other}.do`);
-    assert.equal((await legacyPath.json()).responseMessage.header.tranId, other);
+    for (const [port, path, method = "POST"] of [
+      [clientPort, "/api"],
+      [clientPort, "/api/"],
+      [clientPort, "/api/api?verify=not-in-history"],
+      [clientPort, "/api/DEMO.SOLO.do"],
+      [clientPort, "/vd/data/DEMO.SOLO.do"],
+      [clientPort, "/vd/data/DEMO.SOLO.do?view=not-in-history", "GET"],
+      [mockPort, "/vd/data/DEMO.SOLO.do", "GET"],
+      [mockPort, "/api"],
+    ]) {
+      const before = await call("getRecentProxyRequests");
+      const byPath = path.includes(".do");
+      const response = await fetch(`http://localhost:${port}${path}`, { method, headers: byPath ? {} : { header: header(other) } });
+      assert.equal((await response.json()).responseMessage.body.owner, "Solo", path);
+      const after = await call("getRecentProxyRequests");
+      assert.equal(after.length, before.length + 1, path + " 요청 한 건당 기록 한 개");
+      assert.equal(after[0].tranId, other);
+      assert.equal(after[0].apiSource.apiId, "solo-id");
+      assert.equal(after[0].editorType, "default");
+      assert.equal(after[0].method, method);
+      assert.equal(after[0].path, byPath ? path.split("?")[0] : "/api");
+      assert.ok(!JSON.stringify(after[0]).includes("not-in-history"));
+    }
+    const missDirect = await fetch(`http://127.0.0.1:${mockPort}/api`, { method: "POST", headers: { header: header("DEMO.NOTFOUND") } });
+    assert.equal(missDirect.status, 404);
+    await missDirect.text();
+    const [failedDirect] = await call("getRecentProxyRequests");
+    assert.equal(failedDirect.tranId, "DEMO.NOTFOUND");
+    assert.equal(failedDirect.mockFailure, "unknown-tran");
+    const unregistered = await fetch(`http://127.0.0.1:${clientPort}/vd/data/DEMO.ABSENT.do`);
+    await unregistered.text();
+    const [absent] = await call("getRecentProxyRequests");
+    assert.equal(absent.tranId, "DEMO.ABSENT");
+    assert.equal(absent.result, "upstream");
+    assert.equal(absent.mockFailure, "unknown-tran");
     const preflight = await fetch(`http://127.0.0.1:${clientPort}/api`, { method: "OPTIONS", headers: { "Access-Control-Request-Headers": "header,x-tran-id" } });
     assert.equal(preflight.status, 204);
     const allowed = preflight.headers.get("access-control-allow-headers").toLowerCase().split(/,\s*/);
     assert.ok(["header", "x-tran-id", "tranid"].every((key) => allowed.includes(key)));
+
+    const unrelated = await fetch(`http://127.0.0.1:${clientPort}/api/tools`, { method: "POST" });
+    await unrelated.text();
+    for (const path of ["/api", "/vd/data/icon.svg", "/assets/other.do"]) {
+      await (await fetch(`http://127.0.0.1:${clientPort}${path}`)).text();
+    }
+    assert.equal((await call("getRecentProxyRequests"))[0].id, absent.id, "정적 파일·OPTIONS·관리 요청은 미기록");
+    console.log("일반·개발 서버·트랜 경로와 내부 포트 직접 호출의 기록 누락 및 중복 검증 통과");
 
     await update({ proxyServer: { servingFolderName: null }, mockTranFolderSelections: {} });
     const unindexed = await post("legacy-duplicate", { headers: { header: header("DEMO.LEGACY") } });
@@ -152,6 +287,7 @@ async function verifyRequestTranIds(call, clientPort, mockPort, upstreamPort) {
     assert.equal(duplicate.record.result, "upstream");
     assert.equal(duplicate.record.tranId, tranId);
     assert.equal(duplicate.record.selectionRequired, true);
+    assert.equal(duplicate.record.mockFailure, "multiple-folders");
     assert.deepEqual(duplicate.record.candidateFolders.map((folder) => folder.folderName).sort(), ["alpha", "beta"]);
     await update({ mockTranFolderSelections: { [tranId]: "beta" } });
     const selected = await post("selected", { headers: { header: header(tranId) }, body: body(other) });
@@ -183,6 +319,7 @@ async function verifyRequestTranIds(call, clientPort, mockPort, upstreamPort) {
     const bypass = await post("disabled", { body: body(other) });
     assert.equal(bypass.record.result, "upstream");
     assert.equal(bypass.record.tranId, other);
+    assert.equal(bypass.record.mockFailure, "disabled");
   } finally {
     await new Promise((resolve) => upstream.close(resolve));
   }
@@ -300,6 +437,8 @@ async function verifyFileReuse(call, profile, clientPort) {
     // 앱을 거치지 않은 파일 교체도 감지하며 등록 목록에 없는 구버전 키도 찾는다.
     const store = JSON.parse(await readFile(betaStore, "utf8"));
     store.byApiName["DEMO.DISK"] = [{ ...store.byApiName.detailApi[0], configuration: JSON.stringify({ owner: "Disk" }) }];
+    store.byApiName["DEMO.ERROR"] = [{ ...store.byApiName.detailApi[0], editorType: "error", label: "Expected error" }];
+    store.byApiName["DEMO.INVALID"] = [{ ...store.byApiName.detailApi[0], configuration: "{broken" }];
     await writeFile(betaStore + ".new", JSON.stringify(store));
     await fs.rename(betaStore + ".new", betaStore);
     await delay(650);
@@ -640,6 +779,7 @@ async function verify(contents, profile) {
   });
   assert.ok(config.ok);
   try {
+    await js("window.historyChanges = 0; window.stopHistory = window.api.projects.onRequestHistoryChanged(() => window.historyChanges++); true");
     const response = await fetch(`http://127.0.0.1:${clientPort}/api`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -648,6 +788,8 @@ async function verify(contents, profile) {
     assert.equal(response.status, 200);
     assert.match(await response.text(), /Beta active/);
     assert.equal(response.headers.has("x-dummybridge-api-source"), false);
+    await waitFor("window.historyChanges > 0", "앱에 요청 완료 알림 전달");
+    assert.equal(await js("window.stopHistory(); window.historyChanges"), 1, "서버 간 전달 시에도 알림은 한 번");
     const [request] = await call("getRecentProxyRequests");
     assert.deepEqual(request.apiSource, { projectId: "beta", apiId: betaId });
     assert.equal(request.apiName, "sharedApi");
@@ -764,9 +906,9 @@ async function verify(contents, profile) {
     await waitFor(`${radios}.length === 0`, "선택 저장 후 팝업 닫기");
     assert.equal((await call("getAppProxyConfig")).mockTranFolderSelections["DEMO.LEGACY"], chosenFolder);
     console.log("중복 트랜 폴더 키보드 선택·저장 및 팝업 버튼 너비 검증 통과");
-    await waitFor(`${historyButtons}.some(b => b.innerText.includes("DEMO.INTERRUPTED") && b.innerText.includes("요청 처리 실패"))`, "실패한 요청 표시");
+    await waitFor(`${historyButtons}.some(b => b.innerText.includes("DEMO.INTERRUPTED") && b.innerText.includes("연결 실패") && b.innerText.includes("연결이 끊겼습니다"))`, "실패한 요청 표시");
     for (const row of timedRequests) {
-      const source = row.result === "mock" ? "저장된 JSON으로 응답" : "프로젝트 서버에서 응답";
+      const source = row.result === "mock" ? "로컬 응답" : "프로젝트 서버에서 응답";
       await waitFor(
         `${historyButtons}.some(b => b.innerText.includes(${JSON.stringify(row.tranId)}) && b.innerText.includes(${JSON.stringify(row.durationMs + "ms")}) && b.innerText.includes(${JSON.stringify(source)}))`,
         `${row.tranId} 전송 완료 시간 표시`,
@@ -776,9 +918,32 @@ async function verify(contents, profile) {
     assert.ok(await js(`${historyButtons}.some(b => b.disabled && b.innerText.includes('DEMO.SHARED'))`), "폴더를 구분할 수 없는 예전 기록");
     const historySearch = `${popup}.querySelector('input[aria-label="최근 API 요청 검색"]')`;
     // 렌더러는 주기적으로 기록을 갱신하므로 마지막 요청까지 반영된 후 검색을 시작한다.
+    const list = `${popup}.querySelector("header").nextElementSibling`;
+    const atBottom = `(${list}.scrollHeight - ${list}.clientHeight - ${list}.scrollTop < 2)`;
+    await waitFor(`${historyButtons}.some(b => b.innerText.includes("DEMO.ABSENT") && b.innerText.includes("연결 실패"))`, "경로로 호출한 미등록 트랜도 기록에 표시");
+    const initialCount = (await call("getRecentProxyRequests")).length;
+    await waitFor(`${historyButtons}.length === ${initialCount} && ${list}.scrollTop > 0 && ${atBottom}`, "열면 가장 최근 요청까지 스크롤");
+    assert.equal(await requestOwner("DEMO.SOLO"), "Solo");
+    await waitFor(`${historyButtons}.at(-1).innerText.includes("DEMO.SOLO") && ${atBottom}`, "최신 요청을 맨 아래에 추가하고 따라가기");
+    await js(`${list}.scrollTop = 0`);
+    await waitFor(`${list}.scrollTop === 0`, "이전 기록 읽기");
+    assert.equal(await requestOwner("DEMO.DETAIL"), "Detail test");
+    await waitFor(`${historyButtons}.at(-1).innerText.includes("DEMO.DETAIL")`, "이전 기록 확인 중에도 새 기록은 맨 아래에 추가");
+    assert.equal(await js(`${list}.scrollTop`), 0, "이전 기록을 보는 중에는 스크롤 유지");
     const historyCount = (await call("getRecentProxyRequests")).length;
-    await waitFor(`${historyButtons}.length === ${historyCount}`, "저장된 최근 요청 전체가 화면에 반영됨");
-    for (const text of ["  demo.timing  ", "DETAILAPI", "Alpha response", "프로젝트 서버에서 응답", "요청 처리 실패", "200"]) {
+    const dividers = `${popup}.querySelectorAll('[role="separator"][aria-label="페이지 전환"]')`;
+    assert.equal(await js(`${dividers}.length`), 8, "화면 전환과 새로고침마다 헤더 한 개");
+    assert.ok(await js(`${historyButtons}.some(b => b.innerText.includes("Imported option") && b.innerText.includes("로컬 응답"))`));
+    assert.ok(await js(`${historyButtons}.some(b => b.innerText.includes("Manual option") && b.innerText.includes("테스트 응답"))`));
+    assert.ok(await js(`Array.from(${dividers}).every(line =>
+      line.textContent.includes("화면 전환") && line.offsetHeight === 28
+      && line.nextElementSibling?.tagName === "BUTTON" && line.offsetWidth === line.nextElementSibling.offsetWidth
+      && getComputedStyle(line).backgroundColor !== "rgba(0, 0, 0, 0)")`), "화면 전환 헤더가 바로 아래 요청 카드 너비로 보여야 함");
+    assert.equal(await js(`${popup}.innerText.includes("디비전")`), false);
+    assert.ok(await js(`${historyButtons}.some(b => b.innerText.includes("DEMO.TIMING") && b.innerText.includes("연결 실패") && b.innerText.includes("등록된 트랜이 없습니다") && b.innerText.includes("프로젝트 서버에서 응답"))`));
+    assert.ok(await js(`${historyButtons}.some(b => b.innerText.includes("Detail test") && b.innerText.includes("테스트 응답"))`));
+    assert.ok(await js(`${historyButtons}.some(b => b.innerText.includes("DEMO.ERROR") && b.innerText.includes("에러 응답") && !b.innerText.includes("연결 실패"))`));
+    for (const text of ["  demo.timing  ", "DETAILAPI", "Alpha response", "프로젝트 서버에서 응답", "연결 실패", "테스트 응답", "요청에서 트랜 ID", "200"]) {
       await search(text, historySearch);
       const keyword = JSON.stringify(text.trim().toLowerCase());
       await waitFor(
@@ -788,9 +953,10 @@ async function verify(contents, profile) {
     }
     await search("없는-기록-12345", historySearch);
     await waitFor(`!${historyButtons}.length && ${popup}.innerText.includes("검색과 일치하는 요청이 없습니다.")`, "검색 결과 없음");
+    assert.equal(await js(`${dividers}.length`), 0, "결과가 없으면 화면 전환 헤더도 숨김");
     assert.equal(await js(`${popup}.innerText.includes("기록 지우기")`), false, "검색 중에는 전체 삭제를 노출하지 않음");
     await clickButton("검색 초기화");
-    await waitFor(`${historyButtons}.length === ${historyCount} && document.activeElement === ${historySearch}`, "전체 기록과 검색창 초점 복원");
+    await waitFor(`${historyButtons}.length === ${historyCount} && ${atBottom} && document.activeElement === ${historySearch}`, "전체 기록과 검색창 초점 복원");
     await search("demo.timing", historySearch);
     await clickButton("크게 보기");
     await waitFor(`${historySearch}.value === "demo.timing" && ${historyButtons}.length === 1`, "확대 후 검색 유지");
@@ -836,8 +1002,47 @@ async function verify(contents, profile) {
     await clickHistory("이전 단일 API 기록");
     await waitForResponseList("alpha", "solo-id");
     await reopenHistory();
-    await clickHistory("Beta response");
+    await click(`${historyButtons}.find(b => !b.disabled && b.innerText.includes("DEMO.SHARED") && b.innerText.includes("Alpha response"))`, "Alpha 공유 트랜 선택");
+    await waitForResponseList("alpha", "alpha-api");
+    const tabBar = `document.querySelector('nav[aria-label="열린 트랜"]')`;
+    const tabs = `Array.from(${tabBar}.querySelectorAll('button[title]'))`;
+    const tab = (title) => `${tabs}.find(b => b.title.startsWith(${JSON.stringify(title)}))`;
+    const closeTab = (title) => click(`${tab(title)}?.nextElementSibling`, title + " 탭 닫기");
+    const betaTitle = "Beta · " + tranId;
+    const alphaTitle = "Alpha · " + tranId;
+    assert.equal(await js(`${tabs}.filter(b => b.title.includes("DEMO.SHARED")).length`), 2, "같은 트랜을 폴더별로 한 번씩 열기");
+    assert.equal(await js(`${tabs}.filter(b => b.title.includes("DEMO.DETAIL")).length`), 1, "반복해서 열어도 탭은 한 개");
+    const activeTab = `${tabBar}.querySelector('[aria-current="page"]').parentElement`;
+    await waitFor(`${activeTab}.offsetWidth >= 208 && ${activeTab}.offsetHeight >= 60`, "탭의 가로 및 세로 클릭 영역 확보");
+    await js(`${tabBar}.style.width = '560px'`);
+    const leftArrow = `${tabBar}.querySelector('[aria-label="왼쪽 탭 보기"]')`;
+    const rightArrow = `${tabBar}.querySelector('[aria-label="오른쪽 탭 보기"]')`;
+    await waitFor(`!!${leftArrow} && !${leftArrow}.disabled && ${rightArrow}.disabled && ${activeTab}.getBoundingClientRect().right <= ${rightArrow}.getBoundingClientRect().left + 1`, "좁은 영역에서 활성 탭 표시");
+    const alignedTabs = `(() => {
+      const left = ${leftArrow}.getBoundingClientRect().right;
+      const right = ${rightArrow}.getBoundingClientRect().left;
+      const boxes = ${tabs}.map(b => b.parentElement.getBoundingClientRect()).filter(box => box.right > left + 1 && box.left < right - 1);
+      return boxes.length === 2 && boxes.every(box => box.left >= left - 1 && box.right <= right + 1);
+    })()`;
+    await waitFor(alignedTabs, "폭 560px에서 탭 두 개를 잘림 없이 표시");
+    await click(leftArrow, "왼쪽 탭 보기");
+    await waitFor(`!${rightArrow}.disabled && ${alignedTabs}`, "화살표를 누른 뒤에도 두 탭 정렬");
+    await js(`${tabBar}.style.removeProperty("width")`);
+    await click(tab(betaTitle), "Beta 공유 탭 전환");
+    await waitFor(`${tab(betaTitle)}?.matches('[aria-current="page"]')`, "현재 탭 표시");
     await waitForResponseList("beta", betaId);
+    await closeTab("Alpha · DEMO.SOLO");
+    await waitFor(`!${tab("Alpha · DEMO.SOLO")}`, "비활성 탭 닫기");
+    await waitForResponseList("beta", betaId);
+    await click(tab(alphaTitle), "Alpha 공유 탭 다시 열기");
+    await waitFor(`${tab(alphaTitle)}?.matches('[aria-current="page"]')`, "Alpha 공유 탭 전환");
+    await closeTab(alphaTitle);
+    await waitFor(`!${tab(alphaTitle)} && !!${tabBar}?.querySelector('[aria-current="page"]')`, "현재 탭 닫고 이웃 탭으로 이동");
+    assert.equal((await call("getAppProxyConfig")).mockTranFolderSelections[tranId], "alpha", "탭 전환과 닫기는 응답 설정을 변경하지 않음");
+    await click(tab(betaTitle), "Beta 공유 탭으로 복귀");
+    await waitFor(`${tab(betaTitle)}?.matches('[aria-current="page"]')`, "Beta 탭 전환 완료");
+    await waitForResponseList("beta", betaId);
+    console.log("트랜 탭 중복 방지, 같은 트랜의 폴더별 탭 전환과 닫기 검증 통과");
     await openResponseEditor("Beta response");
     await waitFor(`${editor}?.value.includes("Beta edited")`, "목록의 연필 아이콘으로 선택한 JSON 편집");
     await reopenHistory();
@@ -909,6 +1114,57 @@ async function verify(contents, profile) {
   await navigate("/api/soloApi");
   await waitFor("location.hash.includes('apiId=solo-id')", "기존 단일 API 링크");
   assert.equal((await routeParams()).get("projectId"), "alpha");
+  const homeSearch = `document.querySelector('input[aria-label="더미 폴더 검색"]')`;
+  const betaFolder = `document.querySelector('article[aria-label="Beta 더미 폴더 열기"]')`;
+  const findTran = async (query) => {
+    await waitFor(`!!document.querySelector('a[aria-label="홈"]')`, "상세 홈 버튼");
+    const firstHome = await js(`new Promise((resolve) => {
+      const observer = new MutationObserver(() => {
+        if (!document.body.textContent.includes("더미 폴더 관리")) return;
+        observer.disconnect();
+        clearTimeout(timer);
+        resolve(Boolean(${homeSearch} && ${betaFolder} && ${betaFolder}.textContent.includes("API ")));
+      });
+      const timer = setTimeout(() => { observer.disconnect(); resolve(false); }, 3000);
+      observer.observe(document.getElementById("root"), { childList: true, subtree: true });
+      document.querySelector('a[aria-label="홈"]').click();
+    })`);
+    assert.ok(firstHome, "홈으로 돌아오는 첫 렌더링부터 검색창과 폴더가 표시되어야 함");
+    await search(query, homeSearch);
+    await waitFor(`${betaFolder}?.innerText.includes("DEMO.")`, "트랜 검색 결과 " + query);
+    await click(betaFolder, "검색된 폴더 선택");
+  };
+  await findTran("  demo.shared  ");
+  await waitFor(`!!${responseFilter} && location.hash.includes("projectId=beta")`, "전체 ID 검색 후 선택한 폴더의 API 상세 열기");
+  assert.equal((await routeParams()).get("apiId"), betaId);
+  await findTran("detai");
+  await waitFor(`!!${responseFilter} && location.hash.includes("apiId=beta-detail")`, "일부 ID로 단일 트랜 직접 이동");
+  await findTran("demo.");
+  const choicesInFolder = `document.querySelector('ul[aria-label="Beta 트랜 검색 결과"]')`;
+  await waitFor(`${choicesInFolder}?.querySelectorAll("button").length >= 3`, "일치하는 트랜이 여러 개면 홈에서 트랜 선택");
+  assert.ok(await js(`(() => {
+    const title = ${betaFolder}.querySelector('span[title="Beta"]');
+    const range = document.createRange();
+    range.selectNodeContents(title);
+    const start = range.getBoundingClientRect().left;
+    return Array.from(${choicesInFolder}.querySelectorAll("button")).every((row) => {
+      range.selectNodeContents(row);
+      return Math.abs(range.getBoundingClientRect().left - start) < 1;
+    });
+  })()`), "펼친 트랜 ID와 폴더명의 텍스트 시작선 일치");
+  await click(`Array.from(${choicesInFolder}.querySelectorAll("button")).find(b => b.innerText.includes("DEMO.DETAIL"))`, "목록에서 상세 선택");
+  await waitFor(`!!${responseFilter} && location.hash.includes("apiId=beta-detail")`, "선택한 트랜의 응답 목록");
+  const tabBar = `document.querySelector('nav[aria-label="열린 트랜"]')`;
+  const inactive = `Array.from(${tabBar}.querySelectorAll('button[title]:not([aria-current])'))`;
+  const count = await js(`${inactive}.length`);
+  for (let i = count; i > 0; --i) {
+    await click(`${inactive}[0].nextElementSibling`, "비활성 탭 닫기");
+    await waitFor(`${inactive}.length === ${i - 1}`, "비활성 탭 제거");
+  }
+  await click(`${tabBar}.querySelector('[aria-current="page"]').nextElementSibling`, "마지막 탭 닫기");
+  await waitFor(`!${tabBar} && !!document.querySelector('a[title="detailApi"]')`, "마지막 탭을 닫으면 해당 폴더 목록으로 복귀");
+  console.log("홈 트랜 검색, 단일·복수 결과 상세 이동과 마지막 탭 닫기 검증 통과");
+
   const stale = { projectId: "beta", apiId: "deleted-api" };
   assert.equal((await call("upsertApiResponse", "beta", "sharedApi", { ...betaRows[0], label: "wrong" }, stale)).error, "api-target-changed");
   assert.equal((await call("deleteApiResponse", "beta", "sharedApi", betaRows[0].value, stale)).error, "api-target-changed");
@@ -932,13 +1188,20 @@ async function seedProfile(profile) {
   await seedFolder(profile, "alpha", "Alpha", [{ id: "solo-id", name: "soloApi", tran: "DEMO.SOLO" }]);
   await seedFolder(profile, "beta", "Beta", [
     { id: "beta-json", name: "json", tran: "DEMO.JSON" },
+    { id: "beta-long", name: "longerApi", tran: "DEMO.SHARED2" },
     { id: "beta-detail", name: "detailApi", tran: "DEMO.DETAIL" },
+    { id: "beta-condition", name: "conditionApi", tran: "DEMO.CONDITION" },
   ]);
   await writeFile(
     join(profile, "recent-proxy-requests.json"),
     JSON.stringify({
       version: 1,
       requests: [
+        ...["import", "user"].map((suffix) => ({
+          id: "previous-" + suffix, timestamp: new Date().toISOString(), method: "POST", path: "/api",
+          result: "mock", statusCode: 200, durationMs: 1, tranId: "DEMO.CONDITION", apiName: "conditionApi",
+          apiSource: { projectId: "beta", apiId: "beta-condition" }, responseValue: "saved-" + suffix, editorType: "test",
+        })),
         {
           id: "legacy-solo",
           timestamp: new Date().toISOString(),
@@ -967,6 +1230,12 @@ async function seedProfile(profile) {
 
 async function verifyReopened(contents) {
   const call = (method, ...args) => contents.executeJavaScript(`window.api.projects[${JSON.stringify(method)}](...${JSON.stringify(args)})`);
+  const history = await call("getRecentProxyRequests");
+  checkRestoredTypes(history);
+  assert.ok(history.some((row) => row.pageGroup));
+  assert.ok(history.some((row) => row.method === "GET" && row.path === "/vd/data/DEMO.SOLO.do" && row.tranId === "DEMO.SOLO"));
+  assert.ok(!JSON.stringify(history).includes("not-in-history"));
+  assert.ok(history.some((row) => row.mockFailure === "missing-key"));
   const config = await call("getAppProxyConfig");
   assert.equal(config.mockTranFolderSelections[tranId], "alpha");
   assert.equal(config.mockTranFolderSelections["DEMO.DETAIL"], "beta");

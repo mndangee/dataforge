@@ -1,3 +1,4 @@
+import type { FolderDeleteResult, FolderDeleteTarget } from "../../types/folder-deletion";
 import type { MockSelectionChange } from "../../libs/projects/mock-selection";
 import type { ProxyRequestRecord } from "../../types/proxy-request";
 import type { ApiIdentity } from "../../libs/projects/api-identity";
@@ -35,7 +36,7 @@ export interface ProjectFsApi {
         ok: true;
         project: ProjectManifest;
         projects?: ProjectManifest[];
-        summary?: { detectedFormat: "server-dump" | "grouped-json" | "plain-json"; projectCount?: number; projectNames?: string[]; apiCount: number; responseCount: number; skippedFileCount: number; defaultCount?: number; testCount?: number; errorCount?: number; metadataMappedApiCount?: number; metadataUnmappedApiCount?: number; metadataUnmappedTrans?: string[]; validationIssues?: string[]; fileResults?: Array<{ fileName: string; status: "imported" | "skipped" | "failed"; reason?: string }> };
+        summary?: { refresh?: { added: number; updated: number; unchanged: number }; detectedFormat: "server-dump" | "grouped-json" | "plain-json"; projectCount?: number; projectNames?: string[]; apiCount: number; responseCount: number; skippedFileCount: number; defaultCount?: number; testCount?: number; errorCount?: number; metadataMappedApiCount?: number; metadataUnmappedApiCount?: number; metadataUnmappedTrans?: string[]; validationIssues?: string[]; fileResults?: Array<{ change?: "updated" | "unchanged"; fileName: string; status: "imported" | "skipped" | "failed"; reason?: string }> };
       }
     | { ok: false; error: string }
   >;
@@ -58,7 +59,7 @@ export interface ProjectFsApi {
           metadataUnmappedApiCount?: number;
           metadataUnmappedTrans?: string[];
           validationIssues?: string[];
-          fileResults?: Array<{ fileName: string; status: "imported" | "skipped" | "failed"; reason?: string }>;
+          fileResults?: Array<{ change?: "updated" | "unchanged"; fileName: string; status: "imported" | "skipped" | "failed"; reason?: string }>;
         };
       }
     | { ok: false; error: string; validationIssues?: string[] }
@@ -68,7 +69,8 @@ export interface ProjectFsApi {
   onImportProgress: (listener: (progress: { percent: number; label: string }) => void) => () => void;
   migrateFromLegacy: (legacy: unknown[]) => Promise<{ ok: true; count: number } | { ok: false; error: string }>;
   getRootPath: () => Promise<string>;
-  deleteFolder: (folderName: string) => Promise<{ ok: true } | { ok: false; error: string }>;
+  deleteFolder: (folderName: string) => Promise<{ ok: true; settingsWarning: boolean } | { ok: false; error: string }>;
+  deleteFolders: (targets: FolderDeleteTarget[]) => Promise<FolderDeleteResult>;
   listApis: (folderName: string) => Promise<StoredApiEntry[]>;
   addApi: (
     folderName: string,
@@ -165,6 +167,7 @@ export interface ProjectFsApi {
     }>;
   }>;
   getRecentProxyRequests: () => Promise<ProxyRequestRecord[]>;
+  onRequestHistoryChanged: (listener: () => void) => () => void;
   clearRecentProxyRequests: () => Promise<{ ok: true }>;
 }
 

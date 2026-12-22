@@ -1,3 +1,4 @@
+import type { FolderDeleteTarget } from "../../types/folder-deletion";
 import type { MockSelectionChange } from "../../libs/projects/mock-selection";
 import type { ApiIdentity } from "../../libs/projects/api-identity";
 import { contextBridge, ipcRenderer } from "electron";
@@ -20,6 +21,7 @@ const projects = {
   migrateFromLegacy: (legacy: unknown[]) => ipcRenderer.invoke("project-fs:migrateFromLegacy", legacy),
   getRootPath: () => ipcRenderer.invoke("project-fs:getRootPath"),
   deleteFolder: (folderName: string) => ipcRenderer.invoke("project-fs:delete", folderName),
+  deleteFolders: (targets: FolderDeleteTarget[]) => ipcRenderer.invoke("project-fs:deleteFolders", targets),
   listApis: (folderName: string) => ipcRenderer.invoke("project-fs:listApis", folderName),
   addApi: (folderName: string, payload: { method: string; tran: string; description: string; name: string }) => ipcRenderer.invoke("project-fs:addApi", folderName, payload),
   updateApi: (folderName: string, apiId: string, payload: { method: string; tran: string; description: string; name: string }) =>
@@ -74,6 +76,11 @@ const projects = {
   getMockProxyStatus: () => ipcRenderer.invoke("mock-proxy:status"),
   getProxyDiagnostics: () => ipcRenderer.invoke("mock-proxy:diagnostics"),
   getRecentProxyRequests: () => ipcRenderer.invoke("mock-proxy:recentRequests"),
+  onRequestHistoryChanged: (listener: () => void) => {
+    const handler = (): void => listener();
+    ipcRenderer.on("mock-proxy:history-changed", handler);
+    return () => { ipcRenderer.removeListener("mock-proxy:history-changed", handler); };
+  },
   clearRecentProxyRequests: () => ipcRenderer.invoke("mock-proxy:clearRecentRequests"),
 };
 

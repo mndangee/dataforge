@@ -1,4 +1,5 @@
 import { folderForTran, transactionKey } from "../../libs/projects/mock-selection";
+import { historyRequestPath, type MockFailure } from "../../types/proxy-request";
 import type { ApiIdentity } from "../../libs/projects/api-identity";
 import type http from "node:http";
 import { classifyRequest, denyRequest, listenLocal, readRequestBody, type LocalListener } from "./local-http";
@@ -19,6 +20,7 @@ import {
   clearRecentProxyRequests,
   getInterceptGatewayStatus,
   getRecentProxyRequests,
+  trackDirectMockRequest,
   MOCK_API_SOURCE_HEADER,
   type InterceptGatewayStatus,
 } from "./intercept-gateway";
@@ -31,19 +33,11 @@ import {
   readMockProjectCatalog,
   readAppProxyConfigDisk,
   readResponsesStoreFromDisk,
+  responseTypeForHistory,
+  type ApiResponseRowDisk as StoreRow,
   type ResponseStoreFile,
   type MockProjectFiles,
 } from "./project-fs";
-
-type StoreRow = {
-  value?: string;
-  label?: string;
-  configuration: string;
-  editorType: string;
-  queryParams?: Record<string, string>;
-  folderCondition?: boolean;
-  folderVariant?: boolean;
-};
 
 let activeServer: LocalListener | null = null;
 let activePort: number | null = null;
@@ -322,7 +316,7 @@ function shouldTryDirectFallback(method: string, pathname: string): boolean {
   const m = method.toUpperCase();
   if (m !== "GET" && m !== "POST" && m !== "PUT" && m !== "PATCH") return false;
   if (pathname === "/api" || pathname.startsWith("/api/")) return true;
-  return /^\/vd\/data\/[a-zA-Z0-9_.-]+\.do$/i.test(pathname);
+  return /^\/vd\/data\/[a-zA-Z0-9_.-]+\.do\/?$/i.test(pathname);
 }
 
 async function resolveMockLookupKey(
@@ -478,6 +472,7 @@ function pickProjectConfiguration(
   legacyValue: string | undefined,
   conditions: ResponseConditions,
   activeOnly: boolean,
+  failures: Set<MockFailure>,
 ): ProjectConfiguration | null {
   const normalized = normalizeMockLookupKey(key);
   const storeKey = Object.hasOwn(store, key) ? key : Object.keys(store).find((name) => normalizeMockLookupKey(name) === normalized);
@@ -490,8 +485,18 @@ function pickProjectConfiguration(
   const scoped = apiSource ? config.mockResponseValuesByApi?.[apiSource.projectId]?.[apiSource.apiId] : undefined;
   const value = scoped === undefined ? legacyValue : scoped;
   if (activeOnly && !value) return null;
-  const picked = pickConfiguration(store[storeKey], activeOnly ? value : undefined, conditions, activeOnly);
-  return picked && { ...picked, apiName: endpoint?.name ?? storeKey, tranId: endpoint?.tran.trim(), apiSource };
+  const rows = store[storeKey];
+  const picked = pickConfiguration(rows, activeOnly ? value : undefined, conditions, activeOnly);
+  if (!picked && !activeOnly) {
+    if (!rows?.length) failures.add("no-response");
+    else if (rows.some((row) => rowMatchesQuery(row, conditions) || (!row.folderVariant && !queryConditionCount(row)))) failures.add("invalid-json");
+    else if (rows.some((row) => queryConditionCount(row))) failures.add("conditions");
+    else failures.add("variant-only");
+  }
+  if (!picked) return null;
+  const selected = picked.editorType !== "default" && picked.value ? rows.find((row) => row.value === picked.value) : undefined;
+  const editorType = selected ? responseTypeForHistory(project.manifest, selected) : picked.editorType;
+  return { ...picked, editorType, apiName: endpoint?.name ?? storeKey, tranId: endpoint?.tran.trim(), apiSource };
 }
 
 function selectedFolderForLookup(config: AppProxyConfig, projects: MockProjectFiles[], lookupKey: string): string | undefined {
@@ -613,30 +618,62 @@ function expandMockPathKeys(pathKey: string, tranAliases?: Record<string, string
  * `responses-store.json`의 `byApiName` 키를 찾아 설정 응답 JSON을 반환.
  * metadata 동기화 후 스토어 키가 영문키만 있어도, 트랜 ID로 호출되면 index에서 매핑한다.
  */
-async function findProjectResponse(project: MockProjectFiles, pathKey: string, config: AppProxyConfig, conditions: ResponseConditions): Promise<ProjectConfiguration | null> {
+async function findProjectResponse(
+  project: MockProjectFiles,
+  pathKey: string,
+  config: AppProxyConfig,
+  conditions: ResponseConditions,
+  failures: Set<MockFailure>,
+): Promise<ProjectConfiguration | null> {
   const variants = expandMockPathKeys(pathKey, config.mockTranAliases);
   const normalized = new Set([...variants].map(normalizeMockLookupKey));
   const keys = new Set(variants);
+  let registered = false;
   for (const row of project.apis) {
     const tran = row.tran.trim();
     const name = row.name.trim();
     if (normalized.has(normalizeMockLookupKey(tran)) || normalized.has(normalizeMockLookupKey(name))) {
+      registered = true;
       if (name) keys.add(name);
       if (tran) keys.add(tran);
     }
   }
+  if (registered) failures.add("no-response");
   const knownKeys = project.file.keys;
   if (knownKeys && ![...keys].some((key) => knownKeys.has(transactionKey(key)))) return null;
   const { byApiName } = await loadResponseStore(project.file);
+  if (registered && !project.file.keys) failures.add("store-unavailable");
   const legacyValue = [...keys].map((key) => config.mockActiveApiResponses?.[key]?.responseValue).find(Boolean);
   const hasSelections = legacyValue || (project.manifest && config.mockResponseValuesByApi?.[project.manifest.id]);
   for (const activeOnly of hasSelections ? [true, false] : [false]) {
     for (const key of keys) {
-      const picked = pickProjectConfiguration(project, byApiName, key, config, legacyValue, conditions, activeOnly);
+      const picked = pickProjectConfiguration(project, byApiName, key, config, legacyValue, conditions, activeOnly, failures);
       if (picked) return picked;
     }
   }
   return null;
+}
+
+// 병렬 탐색 완료 순서와 무관하게, 실제 조회가 가장 많이 진행된 단계의 원인을 알려 준다.
+function explainMiss(
+  failures: Set<MockFailure>,
+  projects: MockProjectFiles[],
+  groups: MockProjectFiles[][],
+  keys: Set<string>,
+): MockFailure {
+  if (!projects.length) return "no-folders";
+  const priority: MockFailure[] = ["invalid-json", "conditions", "variant-only", "store-unavailable", "no-response"];
+  const failure = priority.find((code) => failures.has(code));
+  if (failure) return failure;
+  const searched = new Set(groups.flat());
+  if (searched.size < projects.length) {
+    const normalized = new Set([...keys].map(normalizeMockLookupKey));
+    const other = projects.some((project) => !searched.has(project) && project.apis.some((api) =>
+      normalized.has(normalizeMockLookupKey(api.tran)) || normalized.has(normalizeMockLookupKey(api.name)),
+    ));
+    if (other) return "folder-mismatch";
+  }
+  return "unknown-tran";
 }
 
 function expandUserConfigPath(raw: string): string {
@@ -684,9 +721,13 @@ async function handleMockRequest(req: http.IncomingMessage, res: http.ServerResp
     ? snapshot.projects.filter((project) => project.manifest.linkedClients?.some((client) => client.allowedOrigins.includes(origin!)))
     : snapshot.projects;
   if (access === "linked" && !allProjects.length) return denyRequest(req, res);
+  const record = trackDirectMockRequest(req, res);
   const cors = corsHeaders(origin);
   const body = await readRequestBody(req, res);
-  if (body === null) return;
+  if (body === null) {
+    record?.({ result: "error", mockFailure: "too-large" });
+    return;
+  }
 
   const url = URL.parse(req.url ?? "/", "http://127.0.0.1");
   const page = req.headers.referer ? URL.parse(req.headers.referer) : null;
@@ -704,7 +745,10 @@ async function handleMockRequest(req: http.IncomingMessage, res: http.ServerResp
   const methodOk = ["GET", "POST", "PUT", "PATCH", "DELETE"].includes(method);
   const profile = diskCfg.mockProfile ?? "legacy-tran-envelope";
   const { lookupKey, tranId } = await resolveMockLookupKey(profile, req, url, searchParams, rawBody);
+  record?.({ result: "error", tranId, mockFailure: "internal" });
   if (!lookupKey || !methodOk) {
+    record?.({ result: "error", tranId, mockFailure: "missing-key" });
+    res.setHeader("X-DummyBridge-Mock-Failure", "missing-key");
     res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8", ...cors });
     res.end("not found");
     return;
@@ -720,6 +764,7 @@ async function handleMockRequest(req: http.IncomingMessage, res: http.ServerResp
     body: readFolderRequestBody(rawBody, req.headers["content-type"]),
   };
   let pickedConfig: ProjectConfiguration | null = null;
+  const failures = new Set<MockFailure>();
   const groups = projectSearchGroups(allProjects, page, conditions, savedFolder);
   for (const group of groups) {
     const preferred = preferredName
@@ -727,7 +772,7 @@ async function handleMockRequest(req: http.IncomingMessage, res: http.ServerResp
         group.find((project) => normalizeMockLookupKey(basename(project.root)) === normalizeMockLookupKey(preferredName)))
       : undefined;
     if (preferred) {
-      pickedConfig = await findProjectResponse(preferred, lookupKey, diskCfg, conditions);
+      pickedConfig = await findProjectResponse(preferred, lookupKey, diskCfg, conditions, failures);
       if (pickedConfig) break;
     }
 
@@ -744,7 +789,7 @@ async function handleMockRequest(req: http.IncomingMessage, res: http.ServerResp
       group
         .filter((project) => project !== preferred)
         .map(async (project) => {
-          const config = await findProjectResponse(project, lookupKey, diskCfg, conditions);
+          const config = await findProjectResponse(project, lookupKey, diskCfg, conditions, failures);
           return config ? { project, config } : null;
         }),
     );
@@ -757,8 +802,10 @@ async function handleMockRequest(req: http.IncomingMessage, res: http.ServerResp
         folderName: basename(project.root),
         name: project.manifest?.name || basename(project.root),
       }));
+      record?.({ result: "error", tranId, mockFailure: "multiple-folders", selectionRequired: true, candidateFolders: folders, apiName: candidates[0].config.apiName || lookupKey });
       res.writeHead(404, {
         "Content-Type": "text/plain; charset=utf-8",
+        "X-DummyBridge-Mock-Failure": "multiple-folders",
         "X-DummyBridge-Selection-Required": "1",
         "X-DummyBridge-Candidate-Folders": encodeURIComponent(JSON.stringify(folders)),
         "X-DummyBridge-Api-Name": encodeURIComponent(candidates[0].config.apiName || lookupKey),
@@ -774,7 +821,7 @@ async function handleMockRequest(req: http.IncomingMessage, res: http.ServerResp
     const route = groups[0].find((project) => project.manifest.id === pickedConfig?.apiSource?.projectId)?.manifest.importRoute;
     const common = route?.directory && groups[1].find(({ manifest }) => manifest.importRoute?.directory === "" && manifest.importRoute.collection === route.collection);
     if (common) {
-      const matched = await findProjectResponse(common, lookupKey, diskCfg, conditions);
+      const matched = await findProjectResponse(common, lookupKey, diskCfg, conditions, failures);
       const keys = pickedConfig.fallbackFolderKeys;
       if (matched?.matchedFolderKey && (!keys.length || keys.includes(matched.matchedFolderKey))) pickedConfig = matched;
     }
@@ -793,6 +840,9 @@ async function handleMockRequest(req: http.IncomingMessage, res: http.ServerResp
   }
 
   if (rawConfig == null) {
+    const mockFailure = explainMiss(failures, allProjects, groups, expandMockPathKeys(lookupKey, tranAliases));
+    record?.({ result: "error", tranId, mockFailure });
+    res.setHeader("X-DummyBridge-Mock-Failure", mockFailure);
     res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8", ...cors });
     res.end("no mock response for api");
     return;
@@ -802,6 +852,8 @@ async function handleMockRequest(req: http.IncomingMessage, res: http.ServerResp
   try {
     parsed = JSON.parse(rawConfig) as unknown;
   } catch {
+    record?.({ result: "error", tranId, mockFailure: "invalid-json" });
+    res.setHeader("X-DummyBridge-Mock-Failure", "invalid-json");
     res.writeHead(500, { "Content-Type": "text/plain; charset=utf-8", ...cors });
     res.end("invalid configuration json");
     return;
@@ -825,7 +877,16 @@ async function handleMockRequest(req: http.IncomingMessage, res: http.ServerResp
         "X-DummyBridge-Editor-Type": "default",
       };
 
-  if (method === "POST" && url?.pathname === "/api") {
+  record?.({
+    result: "mock",
+    tranId: tranId ?? pickedConfig?.tranId,
+    apiName: pickedConfig?.apiName || lookupKey,
+    apiSource: pickedConfig?.apiSource ?? null,
+    responseValue: pickedConfig?.value,
+    responseLabel: pickedConfig?.label || pickedConfig?.editorType || "Default",
+    editorType: pickedConfig?.editorType === "test" || pickedConfig?.editorType === "error" ? pickedConfig.editorType : "default",
+  });
+  if (historyRequestPath(req.method, req.url)) {
     res.setHeader("X-DummyBridge-Tran-Id", encodeURIComponent(tranId ?? pickedConfig?.tranId ?? ""));
   }
   if (profile === "legacy-tran-envelope" && tranId) {

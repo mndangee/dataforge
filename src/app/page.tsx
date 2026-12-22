@@ -22,9 +22,6 @@ import {
   getMockProxyStatus,
   getStartupProxyRecoveryNotice,
   getProjectHref,
-  getStoredProjects,
-  hydrateProjects,
-  PROJECTS_CHANGED_EVENT,
   readHomeProjectTabFromUrl,
   subscribeSharedProjectImportProgress,
   type ProjectImportProgress,
@@ -34,12 +31,16 @@ import {
 // Types
 import type { Project } from "@/types";
 
-type HomeProxyConnectionState = "disconnected" | "connected" | "attention";
+export type HomeProxyConnectionState = "disconnected" | "connected" | "attention";
 
-export default function HomePage(): React.JSX.Element {
-  const [projects, setProjects] = useState<Project[]>([]);
+interface HomePageProps {
+  projects: Project[];
+  proxyConnectionState: HomeProxyConnectionState;
+  setProxyConnectionState: (state: HomeProxyConnectionState) => void;
+}
+
+export default function HomePage({ projects, proxyConnectionState, setProxyConnectionState }: HomePageProps): React.JSX.Element {
   const [folderQuery, setFolderQuery] = useState("");
-  const [projectsHydrated, setProjectsHydrated] = useState(false);
   const [projectTab, setProjectTab] = useState<ProjectTabValue>(() => readHomeProjectTabFromUrl());
   const [importModal, setImportModal] = useState<{ open: boolean; message: string }>({ open: false, message: "" });
   const [importComplete, setImportComplete] = useState<{ projectName: string; projectHref: string; summary: ProjectImportSummary } | null>(null);
@@ -48,7 +49,6 @@ export default function HomePage(): React.JSX.Element {
   const [dataSettingsOpen, setDataSettingsOpen] = useState(false);
   const [dataSettingsBusy, setDataSettingsBusy] = useState(false);
   const [startupRecoveryMessage, setStartupRecoveryMessage] = useState("");
-  const [proxyConnectionState, setProxyConnectionState] = useState<HomeProxyConnectionState>("disconnected");
   const [importBusy, setImportBusy] = useState(false);
   const [importProgress, setImportProgress] = useState<ProjectImportProgress | null>(null);
   const importBusyRef = useRef(false);
@@ -61,11 +61,7 @@ export default function HomePage(): React.JSX.Element {
       return;
     }
     setProxyConnectionState(status?.listening && status.interceptGateway?.listening ? "connected" : "attention");
-  }, []);
-
-  const refreshProjects = useCallback(() => {
-    setProjects(getStoredProjects());
-  }, []);
+  }, [setProxyConnectionState]);
 
   /** 즐겨찾기가 1개 이상일 때만 탭 노출 */
   const showProjectTabs = projects.some((p) => p.isFavorite);
@@ -74,8 +70,8 @@ export default function HomePage(): React.JSX.Element {
   const visibleProjects = useMemo(() => tabForList === "favorites" ? projects.filter((p) => p.isFavorite) : projects, [projects, tabForList]);
 
   useEffect(() => {
-    if (projectsHydrated && !showProjectTabs && projectTab !== "all") setProjectTab("all");
-  }, [projectsHydrated, showProjectTabs, projectTab]);
+    if (!showProjectTabs && projectTab !== "all") setProjectTab("all");
+  }, [showProjectTabs, projectTab]);
 
   const showImportModal = useCallback((message: string) => setImportModal({ open: true, message }), []);
   const closeImportModal = useCallback(() => setImportModal({ open: false, message: "" }), []);
@@ -95,7 +91,9 @@ export default function HomePage(): React.JSX.Element {
       else if (error === "no-json-files") showImportModal("가져올 수 있는 JSON 응답 파일이 없습니다.");
       else if (error === "invalid-manifest") showImportModal("지원하지 않거나 읽을 수 없는 더미 폴더입니다.");
       else if (error === "duplicate-name") showImportModal(DUPLICATE_PROJECT_NAME_MESSAGE);
-      else if (error === "duplicate-source-folder") showImportModal("이미 동일한 폴더를 가져왔습니다.\n\n기존 더미 폴더에서 응답을 확인해 주세요.");
+      else if (error === "duplicate-source-folder") showImportModal("기존 폴더의 원본 경로를 확인할 수 없어 자동으로 갱신하지 않았습니다. 기존 데이터는 유지됩니다.");
+      else if (error === "import-in-progress") showImportModal("같은 폴더를 가져오는 중입니다. 완료한 뒤 다시 시도해 주세요.");
+      else if (error === "refresh-failed") showImportModal("기존 폴더를 갱신하지 못했습니다. 폴더의 파일과 쓰기 권한을 확인한 뒤 다시 시도해 주세요.");
       else if (error === "import-session-not-found") showImportModal("가져오기 정보가 만료되었습니다. 파일을 다시 선택해 주세요.");
       else if (error === "app-restart-required") showImportModal("새 가져오기 기능을 사용하려면 앱을 완전히 종료한 후 다시 실행해 주세요.");
       else showImportModal(`가져오기에 실패했습니다. (${error ?? "알 수 없는 오류"})`);
@@ -125,7 +123,6 @@ export default function HomePage(): React.JSX.Element {
             return;
           }
 
-          refreshProjects();
           setProjectTab("all");
           setFolderQuery("");
           const summary = imported.summary ?? analysis;
@@ -145,7 +142,7 @@ export default function HomePage(): React.JSX.Element {
         }
       })();
     },
-    [refreshProjects, showImportError],
+    [showImportError],
   );
 
   const requestProjectImport = useCallback(() => {
@@ -162,24 +159,13 @@ export default function HomePage(): React.JSX.Element {
   }, []);
 
   useEffect(() => {
-    void hydrateProjects().then(() => {
-      refreshProjects();
-      setProjectsHydrated(true);
-    });
     void refreshProxyConnectionState();
     void getStartupProxyRecoveryNotice().then((notice) => {
       if (notice) setStartupRecoveryMessage(notice.message);
     });
     const timer = window.setInterval(() => void refreshProxyConnectionState(), 1500);
     return () => window.clearInterval(timer);
-  }, [refreshProjects, refreshProxyConnectionState]);
-
-  useEffect(() => {
-    refreshProjects();
-    const onChange = (): void => refreshProjects();
-    window.addEventListener(PROJECTS_CHANGED_EVENT, onChange);
-    return () => window.removeEventListener(PROJECTS_CHANGED_EVENT, onChange);
-  }, [refreshProjects]);
+  }, [refreshProxyConnectionState]);
 
   return (
     <>
@@ -290,15 +276,12 @@ export default function HomePage(): React.JSX.Element {
                   </Btn>
                 </div>
               </div>
-              {projectsHydrated && (
-                <ProjectsList
-                  projects={visibleProjects}
-                  query={folderQuery}
-                  onQueryChange={setFolderQuery}
-                  onSearchAll={tabForList === "favorites" ? () => setProjectTab("all") : undefined}
-                  onProjectsChange={refreshProjects}
-                />
-              )}
+              <ProjectsList
+                projects={visibleProjects}
+                query={folderQuery}
+                onQueryChange={setFolderQuery}
+                onSearchAll={tabForList === "favorites" ? () => setProjectTab("all") : undefined}
+              />
             </div>
           </div>
         </div>
