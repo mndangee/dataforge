@@ -1,6 +1,6 @@
 {
   "name": "dummybridge",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "description": "로컬 API 더미 응답을 관리하고 제공하는 DummyBridge 데스크톱 앱",
   "license": "UNLICENSED",
   "engines": {
@@ -86,6 +86,7 @@
     "@electron/universal": "3.0.6",
     "glob": "15.0.3",
     "minimatch": "11.0.12",
+    "plist": "5.0.1",
     "rimraf": "6.1.4",
     "tar": "8.1.7",
     "semver@6": "6.3.2",

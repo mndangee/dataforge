@@ -132,6 +132,12 @@
     "repository": "git+ssh://git@github.com/isaacs/minimatch.git"
   },
   {
+    "name": "plist",
+    "version": "5.0.1",
+    "license": "MIT",
+    "repository": "https://github.com/TooTallNate/plist.js.git"
+  },
+  {
     "name": "postcss",
     "version": "8.5.33",
     "license": "MIT",
