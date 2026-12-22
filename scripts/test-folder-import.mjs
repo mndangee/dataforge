@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { createServer } from "node:http";
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11,7 +11,7 @@ const testFile = fileURLToPath(import.meta.url);
 const profilePrefix = "dummybridge-folder-test-";
 
 // 임시 프로필의 홈에서 실제 버튼으로 삭제하고, 다음 가져오기까지 확인한다.
-async function verifyFolderDialogs(json5Editor) {
+async function verifyFolderDialogs(json5Editor, partialDelete = false) {
   const waitFor = async (read, label) => {
     const deadline = Date.now() + 5000;
     do {
@@ -31,6 +31,21 @@ async function verifyFolderDialogs(json5Editor) {
     button.click();
   };
   const empty = () => document.body.innerText.includes("더미 폴더가 없습니다");
+
+  if (partialDelete) {
+    await clickButton("더미 폴더 일괄 삭제");
+    await clickButton("전체 선택");
+    await clickButton("선택 삭제");
+    await clickButton("삭제", await dialogWith("복구할 수 없습니다"));
+    const notice = await dialogWith("1개 더미 폴더를 삭제했습니다.");
+    for (const text of ["이미 삭제된 폴더 1개", "같은 위치에 다른 폴더", "연결 설정을 정리하지 못했습니다"]) {
+      if (!notice.innerText.includes(text)) throw new Error("삭제 결과 누락 " + text);
+    }
+    await clickButton("확인", notice);
+    await waitFor(() => document.querySelectorAll("article").length === 1 &&
+      document.querySelector('article[aria-label="Replacement 더미 폴더 열기"]'), "재생성된 폴더만 표시");
+    return;
+  }
 
   if (json5Editor) {
     await waitFor(() => document.querySelector("article"), "폴더 목록 로드");
@@ -124,6 +139,10 @@ async function verifyFolderDialogs(json5Editor) {
   await waitFor(() => findLeaf()?.innerText.includes("rows") && findLeaf().innerText.includes("API 1개"), "가져오기 직후 API 검색 및 개수");
   typeQuery("");
 
+  await clickButton("더미 데이터 가져오기");
+  const unchanged = await dialogWith("변경된 파일이 없습니다");
+  await clickButton("닫기", unchanged);
+  await waitFor(() => openDialogs().length === 0 && document.querySelectorAll("article").length === 1, "재가져오기 후 중복 없는 폴더 목록");
   const trash = () => document.querySelector('article[aria-label="leaf 더미 폴더 열기"] button[aria-label="더미 폴더 삭제"]');
   (await waitFor(trash, "다시 가져온 폴더의 삭제 버튼")).click();
   await clickButton("취소", await dialogWith("복구할 수 없습니다"));
@@ -164,6 +183,8 @@ async function verifyImportedFolderRoutes(call, directory, selectDirectory) {
     ["alpha/DEMO.ORDER/mode/local.json", "local"],
     ["DEMO.ORDER/mode/common.json", "conditional"],
     ["alpha/DEMO.ALTERNATE/custom.json", "manual-only"],
+    ["alpha/DEMO.FILTER/mode/special.json", "filtered"],
+    ["alpha/DEMO.VARIANT/manual.json", "manual-only"],
     ["DEMO.ALTERNATE.json", "common-default"],
     ["beta/" + shared + ".json", "beta-default"],
     ["beta/DEMO.BETA.json", "beta-only"],
@@ -220,6 +241,11 @@ async function verifyImportedFolderRoutes(call, directory, selectDirectory) {
       });
       const data = await response.json();
       assert.equal((data.responseMessage?.body ?? data).owner, expected, page + " " + tran);
+      const [request] = await call("getRecentProxyRequests");
+      assert.equal("divisionName" in request, false);
+      assert.equal(response.headers.has("x-dummybridge-division"), false);
+      if (expected !== "upstream") assert.equal(request.mockFailure, undefined);
+      return request;
     };
     await post("/product/alpha/?mode=detail", { __divisionName: "alpha", mode: "brief" }, "alpha-detail");
     await post("/product/factory/?state=Front&product=beta", { __divisionName: "alpha" }, "beta-default");
@@ -239,7 +265,9 @@ async function verifyImportedFolderRoutes(call, directory, selectDirectory) {
     await post("/product/unknown/", {}, "common");
     await post("/product/unknown", {}, "common");
     await post("/product/factory/?product=unknown", {}, "common");
-    await post("/product/alpha/", {}, "upstream", "DEMO.BETA");
+    assert.equal((await post("/product/alpha/", {}, "upstream", "DEMO.BETA")).mockFailure, "folder-mismatch");
+    assert.equal((await post("/product/alpha/?mode=other", { __divisionName: "alpha" }, "upstream", "DEMO.FILTER")).mockFailure, "conditions");
+    assert.equal((await post("/product/alpha/", {}, "upstream", "DEMO.VARIANT")).mockFailure, "variant-only");
     const rows = async () => (await call("getResponsesStore", alpha.folderName)).byApiName[api.name];
     const save = (row, owner, overrides = {}) =>
       call("upsertApiResponse", alpha.folderName, api.name,
@@ -334,6 +362,84 @@ async function verifyLegacySource(call, profile, source, projects) {
   assert.deepEqual(JSON.parse(await readFile(join(source, "child/leaf/rows.json"), "utf8")), [{ id: 7 }]);
 }
 
+async function importAgain(call) {
+  const preview = await call("analyzeImport");
+  assert.ok(preview.ok, preview.error);
+  const result = await call("executeImport", preview.analysis.sessionId);
+  assert.ok(result.ok, result.error);
+  return result;
+}
+
+async function verifyFolderRefresh(call, directory, select) {
+  const put = async (file, body) => {
+    await mkdir(dirname(join(directory, file)), { recursive: true });
+    await writeFile(join(directory, file), body);
+  };
+  await put("DEMO.MAIN.json", '{"n":1}');
+  await put("DEMO.KEEP.json", '{"keep":true}');
+  select(directory);
+  const first = await importAgain(call);
+  const { id, folderName } = first.project;
+  const api = (await call("listApis", folderName)).find((row) => row.tran === "DEMO.MAIN");
+  const target = { projectId: id, apiId: api.id };
+  const rows = async () => (await call("getResponsesStore", folderName)).byApiName[api.name];
+  const [local] = await rows();
+  const manual = await call("upsertApiResponse", folderName, api.name, { value: null, label: "Manual", editorType: "test", configuration: '{"test":1}' }, target);
+  assert.ok(manual.ok);
+  const chosen = { ...target, kind: "response", apiName: api.name, tran: api.tran, folderName, responseValue: manual.value };
+  assert.ok((await call("setAppProxyConfig", { mockSelection: chosen })).ok);
+  assert.ok((await call("updateFavorite", { folderName, isFavorite: true })).ok);
+  const before = await rows();
+  const snapshot = await importAgain(call);
+  assert.deepEqual(snapshot.summary.refresh, { added: 0, updated: 0, unchanged: 2 });
+  assert.deepEqual(await rows(), before);
+
+  await put("DEMO.MAIN.json", '{"n":2}');
+  await put("DEMO.MAIN/mode/full.json", '{"detail":true}');
+  await put("DEMO.NEW.json", '{"new":true}');
+  await put("child/DEMO.MAIN.json", '{"child":1}');
+  await put("mirror/mirror.json", '{"same":1}');
+  await rm(join(directory, "DEMO.KEEP.json"));
+  const next = await importAgain(call);
+  assert.deepEqual(next.summary.refresh, { added: 4, updated: 1, unchanged: 0 });
+  assert.equal(next.projects.length, 2);
+  const root = next.projects.find((folder) => folder.id === id);
+  const child = next.projects.find((folder) => folder.name === "child");
+  assert.ok(root.isFavorite && root.importRoute.collection === child.importRoute.collection);
+  assert.equal((await call("listApis", folderName)).find((item) => item.name === api.name).id, api.id);
+  const current = await rows();
+  assert.equal(current.length, 3);
+  assert.deepEqual(current.find((row) => row.value === manual.value), before[1]);
+  assert.deepEqual(JSON.parse(current.find((row) => row.value === local.value).configuration), { n: 2 });
+  assert.ok(current.some((row) => row.queryParams?.mode === "full"));
+  assert.equal((await call("getAppProxyConfig")).mockResponseValuesByApi[id][api.id], manual.value);
+  assert.ok((await call("getResponsesStore", folderName)).byApiName["DEMO.KEEP"]);
+  assert.equal(await readFile(join(directory, "DEMO.MAIN.json"), "utf8"), '{"n":2}');
+
+  await put("mirror/extra.json", '{"extra":1}');
+  await put("DEMO.MAIN.json", "{broken");
+  await put("child/DEMO.MAIN.json", '{"child":2}');
+  const partial = await importAgain(call);
+  assert.deepEqual(partial.summary.refresh, { added: 1, updated: 1, unchanged: 3 });
+  assert.ok(partial.summary.fileResults.some((item) => item.fileName === "DEMO.MAIN.json" && item.status === "failed"));
+  assert.deepEqual(await rows(), current);
+  const childRow = (await call("getResponsesStore", child.folderName)).byApiName["DEMO.MAIN"][0];
+  assert.equal(JSON.parse(childRow.configuration).child, 2);
+  const mirror = partial.projects.find((project) => project.name === "mirror");
+  assert.deepEqual(Object.keys((await call("getResponsesStore", mirror.folderName)).byApiName), ["extra"]);
+  await rm(join(directory, "child"), { recursive: true });
+  await put("DEMO.MAIN.json", '{"n":3}');
+  const again = await importAgain(call);
+  assert.deepEqual(again.summary.refresh, { added: 0, updated: 1, unchanged: 4 });
+  assert.ok(again.projects.some((item) => item.id === child.id));
+  assert.deepEqual((await call("getResponsesStore", child.folderName)).byApiName["DEMO.MAIN"][0], childRow);
+  const updated = (await rows()).find((row) => row.value === local.value);
+  assert.ok((await call("upsertApiResponse", folderName, api.name, { ...updated, expectedUpdatedAt: updated.updatedAt, configuration: '{"n":4}' }, target)).ok);
+  assert.equal(JSON.parse(await readFile(join(directory, "DEMO.MAIN.json"), "utf8")).n, 4);
+  assert.deepEqual((await importAgain(call)).summary.refresh, { added: 0, updated: 0, unchanged: 5 });
+  console.log("같은 폴더 재가져오기, 변경·추가·삭제·손상 파일, 하위 폴더, 테스트 응답·선택·즐겨찾기 및 원본 연결 유지 검증 통과");
+}
+
 async function verifyDumpSource(call, folder) {
   await mkdir(folder, { recursive: true });
   const names = ["DEMO_GROUP_1_Test.json", "DEMO_GROUP_2_Error.json", "DEMO_GROUP_3_Default.json"];
@@ -353,6 +459,49 @@ async function verifyDumpSource(call, folder) {
   assert.ok(saved.ok);
   assert.equal(JSON.parse(await readFile(join(folder, names[0]), "utf8")).name, "edited");
   assert.equal(JSON.parse(await readFile(join(folder, names[2]), "utf8")).name, names[2]);
+  await writeFile(join(folder, names[1]), '{"name":"outside"}');
+  const again = await importAgain(call);
+  assert.deepEqual(again.summary.refresh, { added: 0, updated: 1, unchanged: 2 });
+  const updated = (await call("getResponsesStore", folderName)).byApiName[api.name];
+  assert.deepEqual(updated.map((item) => item.value), rows.map((item) => item.value));
+  assert.equal(JSON.parse(updated.find((item) => item.source.id === "2").configuration).name, "outside");
+}
+
+async function verifyPartialDeletion(contents, call, profile) {
+  const root = join(profile, "DummyBridge-projects");
+  const config = join(profile, "proxy-app-config.json");
+  const folders = [];
+  for (const name of ["Gone", "Old", "Delete"]) {
+    const result = await call("create", { name, isFavorite: false, description: "" });
+    assert.ok(result.ok);
+    folders.push(result.project);
+  }
+  const [gone, old] = folders;
+  const loaded = once(contents, "did-finish-load");
+  contents.reload();
+  await loaded;
+  for (let i = 0; i < 100 && await contents.executeJavaScript("document.querySelectorAll('article').length !== 3"); i++) {
+    await new Promise((resolve) => setTimeout(resolve, 30));
+  }
+  assert.equal(await contents.executeJavaScript("document.querySelectorAll('article').length"), 3);
+  // 목록이 열린 뒤 한 폴더는 사라지고 다른 폴더는 같은 이름으로 다시 만들어진 상황.
+  await rm(join(root, gone.folderName), { recursive: true });
+  await writeFile(join(root, old.folderName, "project.json"), JSON.stringify({ ...old, id: "replacement", name: "Replacement" }));
+  // 임시 프로필에서만 설정 저장을 실패시킨다. 폴더 삭제 성공과 구분해야 한다.
+  const backedUp = await rename(config, config + ".bak").then(() => true, (error) => {
+    if (error.code === "ENOENT") return false;
+    throw error;
+  });
+  await mkdir(config);
+  try {
+    await contents.executeJavaScript(`(${verifyFolderDialogs.toString()})(null, true)`);
+    assert.deepEqual((await call("list")).map((project) => project.id), ["replacement"]);
+  } finally {
+    await rm(config, { recursive: true });
+    if (backedUp) await rename(config + ".bak", config);
+  }
+  assert.ok((await call("deleteFolder", old.folderName)).ok);
+  console.log("이미 없는 폴더, 같은 경로의 다른 폴더 보호, 설정 저장 실패 후 화면과 디스크 일치 검증 통과");
 }
 
 async function runInElectron(appData, mode) {
@@ -460,7 +609,10 @@ async function runInElectron(appData, mode) {
           assert.notEqual(rows[0].value, rows[1].value);
           assert.equal(rows[1].label, `${name}/${name}.json`);
         }
-        assert.equal((await call("analyzeImport")).error, "duplicate-source-folder");
+        const same = await importAgain(call);
+        assert.deepEqual(same.summary.refresh, { added: 0, updated: 0, unchanged: 6 });
+        assert.equal(same.summary.fileResults.filter((file) => file.status === "failed").length, 1);
+        assert.deepEqual((await call("getResponsesStore", folder.folderName)).byApiName, byApiName);
         selection = invalid;
         const invalidResult = await call("analyzeImport");
         assert.equal(invalidResult.error, "no-json-files");
@@ -488,6 +640,7 @@ async function runInElectron(appData, mode) {
         await contents.executeJavaScript(`(${verifyFolderDialogs.toString()})()`);
         assert.deepEqual(await call("list"), []);
         console.log("전체·개별 삭제 직후 결과 표시, 삭제 취소 및 다음 가져오기 검증 통과");
+        await verifyPartialDeletion(contents, call, profile);
         await verifyImportedFolderRoutes(call, join(appData, "catalog"), (path) => {
           selection = path;
         });
@@ -495,6 +648,7 @@ async function runInElectron(appData, mode) {
         selection = join(appData, "dump");
         await verifyDumpSource(call, selection);
         console.log("이전 경로 복구와 서버 덤프 전체 로컬 분류 검증 통과");
+        await verifyFolderRefresh(call, join(appData, "refresh"), (path) => { selection = path; });
         app.exit(0);
       } catch (error) {
         console.error(error);
