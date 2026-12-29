@@ -1,5 +1,6 @@
+import { conditionCount, responseCandidates, rowMatchesConditions, type ResponseConditions } from "../../libs/projects/response-condition";
 import { folderForTran, transactionKey } from "../../libs/projects/mock-selection";
-import { historyRequestPath, type MockFailure } from "../../types/proxy-request";
+import { historyFolderPath, historyRequestPath, type MockFailure } from "../../types/proxy-request";
 import type { ApiIdentity } from "../../libs/projects/api-identity";
 import type http from "node:http";
 import { classifyRequest, denyRequest, listenLocal, readRequestBody, type LocalListener } from "./local-http";
@@ -19,7 +20,7 @@ import {
   applyInterceptGatewayFromConfig,
   clearRecentProxyRequests,
   getInterceptGatewayStatus,
-  getRecentProxyRequests,
+  getRequestHistoryUpdates,
   trackDirectMockRequest,
   MOCK_API_SOURCE_HEADER,
   type InterceptGatewayStatus,
@@ -119,10 +120,12 @@ export function registerMockProxyIpc(): void {
   ipcMain.removeHandler("mock-proxy:status");
   ipcMain.removeHandler("mock-proxy:diagnostics");
   ipcMain.removeHandler("mock-proxy:recentRequests");
+  ipcMain.removeHandler("mock-proxy:historyUpdates");
   ipcMain.removeHandler("mock-proxy:clearRecentRequests");
   handle("mock-proxy:status", () => getMockProxyStatus());
   handle("mock-proxy:diagnostics", () => getMockProxyDiagnostics());
-  handle("mock-proxy:recentRequests", () => getRecentProxyRequests());
+  handle("mock-proxy:recentRequests", () => getRequestHistoryUpdates().requests);
+  handle("mock-proxy:historyUpdates", (_event, latestId: unknown) => getRequestHistoryUpdates(typeof latestId === "string" ? latestId : undefined));
   handle("mock-proxy:clearRecentRequests", async () => {
     await clearRecentProxyRequests();
     return { ok: true };
@@ -384,33 +387,6 @@ function normalizeConfigurationForMock(raw: string): string | null {
   return trimmed;
 }
 
-function queryConditionCount(row: StoreRow): number {
-  if (!row.queryParams || typeof row.queryParams !== "object" || Array.isArray(row.queryParams)) return 0;
-  return Object.entries(row.queryParams).filter(([key, value]) => key.trim() && typeof value === "string").length;
-}
-
-type ResponseConditions = {
-  query: URLSearchParams;
-  page: URLSearchParams;
-  body: Record<string, unknown>;
-};
-
-function rowMatchesQuery(row: StoreRow, conditions: ResponseConditions): boolean {
-  if (!row.queryParams || typeof row.queryParams !== "object" || Array.isArray(row.queryParams)) return false;
-  const entries = Object.entries(row.queryParams).filter(([key, value]) => key.trim() && typeof value === "string");
-  return (
-    entries.length > 0 &&
-    entries.every(([rawKey, value]) => {
-      const key = rawKey.trim();
-      if (row.folderCondition && conditions.page.has(key)) return conditions.page.getAll(key).includes(value);
-      if (conditions.query.has(key)) return conditions.query.getAll(key).includes(value);
-      if (!row.folderCondition || !Object.hasOwn(conditions.body, key)) return false;
-      const field = conditions.body[key];
-      return (typeof field === "string" || typeof field === "number" || typeof field === "boolean") && String(field) === value;
-    })
-  );
-}
-
 function mergePageQueryParams(request: URLSearchParams, page: URLSearchParams): URLSearchParams {
   const merged = new URLSearchParams(request);
   for (const [key, value] of page) {
@@ -462,7 +438,15 @@ type PickedConfiguration = {
   matchedFolderKey?: string;
   fallbackFolderKeys?: string[];
 };
-type ProjectConfiguration = PickedConfiguration & { apiName: string; tranId?: string; apiSource: ApiIdentity | null };
+type ProjectConfiguration = PickedConfiguration & { folderPath?: string; apiName: string; tranId?: string; apiSource: ApiIdentity | null };
+
+// 같은 실패가 여러 폴더에서 발생하면 한 곳을 임의로 표시하지 않는다.
+type LookupFailures = Map<MockFailure, MockProjectFiles | null>;
+
+function noteFailure(failures: LookupFailures, reason: MockFailure, project: MockProjectFiles): void {
+  const previous = failures.get(reason);
+  failures.set(reason, previous === undefined || previous === project ? project : null);
+}
 
 function pickProjectConfiguration(
   project: MockProjectFiles,
@@ -472,7 +456,7 @@ function pickProjectConfiguration(
   legacyValue: string | undefined,
   conditions: ResponseConditions,
   activeOnly: boolean,
-  failures: Set<MockFailure>,
+  failures: LookupFailures,
 ): ProjectConfiguration | null {
   const normalized = normalizeMockLookupKey(key);
   const storeKey = Object.hasOwn(store, key) ? key : Object.keys(store).find((name) => normalizeMockLookupKey(name) === normalized);
@@ -486,17 +470,20 @@ function pickProjectConfiguration(
   const value = scoped === undefined ? legacyValue : scoped;
   if (activeOnly && !value) return null;
   const rows = store[storeKey];
-  const picked = pickConfiguration(rows, activeOnly ? value : undefined, conditions, activeOnly);
+  const picked = pickConfiguration(rows, activeOnly ? (value ?? undefined) : undefined, conditions);
   if (!picked && !activeOnly) {
-    if (!rows?.length) failures.add("no-response");
-    else if (rows.some((row) => rowMatchesQuery(row, conditions) || (!row.folderVariant && !queryConditionCount(row)))) failures.add("invalid-json");
-    else if (rows.some((row) => queryConditionCount(row))) failures.add("conditions");
-    else failures.add("variant-only");
+    if (!rows?.length) noteFailure(failures, "no-response", project);
+    else if (rows.some((row) => rowMatchesConditions(row, conditions) || (!row.folderVariant && !conditionCount(row)))) noteFailure(failures, "invalid-json", project);
+    else if (rows.some((row) => row.folderCondition && Object.keys(row.queryParams ?? {}).some((key) => Object.hasOwn(conditions.body, key.trim())))) {
+      // 조건에 맞는 응답과 자동 기본값을 모두 찾지 못했다. 실제 키와 값은 기록하지 않는다.
+      noteFailure(failures, "missing-default", project);
+    } else if (rows.some((row) => conditionCount(row))) noteFailure(failures, "conditions", project);
+    else noteFailure(failures, "variant-only", project);
   }
   if (!picked) return null;
   const selected = picked.editorType !== "default" && picked.value ? rows.find((row) => row.value === picked.value) : undefined;
   const editorType = selected ? responseTypeForHistory(project.manifest, selected) : picked.editorType;
-  return { ...picked, editorType, apiName: endpoint?.name ?? storeKey, tranId: endpoint?.tran.trim(), apiSource };
+  return { ...picked, editorType, apiName: endpoint?.name ?? storeKey, tranId: endpoint?.tran.trim(), apiSource, folderPath: historyFolderPath(project.manifest) };
 }
 
 function selectedFolderForLookup(config: AppProxyConfig, projects: MockProjectFiles[], lookupKey: string): string | undefined {
@@ -525,58 +512,22 @@ function selectedFolderForLookup(config: AppProxyConfig, projects: MockProjectFi
   return undefined;
 }
 
-function pickConfiguration(rows: StoreRow[] | undefined, responseValue: string | null | undefined, conditions: ResponseConditions, activeOnly = false): PickedConfiguration | null {
+function pickConfiguration(rows: StoreRow[] | undefined, responseValue: string | undefined, conditions: ResponseConditions): PickedConfiguration | null {
   if (!rows?.length) return null;
-
-  const activeRow = responseValue ? rows.find((row) => (row.value ?? "").trim() === responseValue) : undefined;
-  // 사용자가 조건 없는 응답을 명시적으로 선택했다면 URL 쿼리보다 우선한다.
-  if (activeRow && queryConditionCount(activeRow) === 0) {
-    const configuration = normalizeConfigurationForMock(activeRow.configuration);
-    if (configuration) {
-      return {
-        configuration,
-        label: activeRow.label,
-        value: activeRow.value,
-        editorType: activeRow.editorType,
-      };
-    }
-    if (activeOnly) return null;
-  }
-
-  const matched = rows
-    .map((row, index) => ({ row, index }))
-    .filter(({ row }) => rowMatchesQuery(row, conditions))
-    .sort((a, b) => {
-      if (activeRow) {
-        if (a.row === activeRow) return -1;
-        if (b.row === activeRow) return 1;
-      }
-      return queryConditionCount(b.row) - queryConditionCount(a.row) || a.index - b.index;
-    });
-  for (const { row } of matched) {
+  for (const row of responseCandidates(rows, responseValue, conditions)) {
     const configuration = normalizeConfigurationForMock(row.configuration);
-    if (configuration) {
-      const matchedFolderKey = row.folderCondition ? Object.keys(row.queryParams ?? {})[0] : undefined;
-      return { configuration, label: row.label, value: row.value, editorType: row.editorType, matchedFolderKey };
+    if (!configuration) continue;
+    const picked: PickedConfiguration = { configuration, label: row.label, value: row.value, editorType: row.editorType };
+    // 직접 지정한 응답은 공통 폴더의 조건 파일로 교체하지 않는다.
+    if (responseValue) return picked;
+    if (!conditionCount(row)) {
+      picked.fallbackFolderKeys = rows.flatMap((item) => (item.folderCondition ? Object.keys(item.queryParams ?? {}) : []));
+    } else if (row.folderCondition) {
+      picked.matchedFolderKey = Object.keys(row.queryParams ?? {})[0];
     }
+    return picked;
   }
-
-  // 파일의 로컬 분류와 자동 선택을 분리한다. 트랜 폴더의 변형 파일은 직접 선택할 때만 사용한다.
-  const fallbackRows = rows.filter((row) => queryConditionCount(row) === 0 && !row.folderVariant);
-  if (fallbackRows.length === 0) return null;
-  if (responseValue) {
-    const byValue = fallbackRows.find((r) => (r.value ?? "").trim() === responseValue);
-    const fromValue = byValue ? normalizeConfigurationForMock(byValue.configuration) : null;
-    if (fromValue && byValue) return { configuration: fromValue, label: byValue.label, value: byValue.value, editorType: byValue.editorType };
-    if (activeOnly) return null;
-  }
-  const def = fallbackRows.find((r) => r.editorType === "default");
-  const fallback = def ?? fallbackRows[0];
-  if (!fallback) return null;
-  const configuration = normalizeConfigurationForMock(fallback.configuration);
-  if (!configuration) return null;
-  const fallbackFolderKeys = rows.flatMap((row) => row.folderCondition ? Object.keys(row.queryParams ?? {}) : []);
-  return { configuration, label: fallback.label, value: fallback.value, editorType: fallback.editorType, fallbackFolderKeys };
+  return null;
 }
 
 /** `tran`·스토어 키(`name`)·URL 조각 비교용 */
@@ -623,7 +574,7 @@ async function findProjectResponse(
   pathKey: string,
   config: AppProxyConfig,
   conditions: ResponseConditions,
-  failures: Set<MockFailure>,
+  failures: LookupFailures,
 ): Promise<ProjectConfiguration | null> {
   const variants = expandMockPathKeys(pathKey, config.mockTranAliases);
   const normalized = new Set([...variants].map(normalizeMockLookupKey));
@@ -638,11 +589,11 @@ async function findProjectResponse(
       if (tran) keys.add(tran);
     }
   }
-  if (registered) failures.add("no-response");
+  if (registered) noteFailure(failures, "no-response", project);
   const knownKeys = project.file.keys;
   if (knownKeys && ![...keys].some((key) => knownKeys.has(transactionKey(key)))) return null;
   const { byApiName } = await loadResponseStore(project.file);
-  if (registered && !project.file.keys) failures.add("store-unavailable");
+  if (registered && !project.file.keys) noteFailure(failures, "store-unavailable", project);
   const legacyValue = [...keys].map((key) => config.mockActiveApiResponses?.[key]?.responseValue).find(Boolean);
   const hasSelections = legacyValue || (project.manifest && config.mockResponseValuesByApi?.[project.manifest.id]);
   for (const activeOnly of hasSelections ? [true, false] : [false]) {
@@ -656,13 +607,13 @@ async function findProjectResponse(
 
 // 병렬 탐색 완료 순서와 무관하게, 실제 조회가 가장 많이 진행된 단계의 원인을 알려 준다.
 function explainMiss(
-  failures: Set<MockFailure>,
+  failures: LookupFailures,
   projects: MockProjectFiles[],
   groups: MockProjectFiles[][],
   keys: Set<string>,
 ): MockFailure {
   if (!projects.length) return "no-folders";
-  const priority: MockFailure[] = ["invalid-json", "conditions", "variant-only", "store-unavailable", "no-response"];
+  const priority: MockFailure[] = ["invalid-json", "missing-default", "conditions", "variant-only", "store-unavailable", "no-response"];
   const failure = priority.find((code) => failures.has(code));
   if (failure) return failure;
   const searched = new Set(groups.flat());
@@ -721,7 +672,8 @@ async function handleMockRequest(req: http.IncomingMessage, res: http.ServerResp
     ? snapshot.projects.filter((project) => project.manifest.linkedClients?.some((client) => client.allowedOrigins.includes(origin!)))
     : snapshot.projects;
   if (access === "linked" && !allProjects.length) return denyRequest(req, res);
-  const record = trackDirectMockRequest(req, res);
+  const tracker = trackDirectMockRequest(req, res);
+  const record = tracker?.setOutcome;
   const cors = corsHeaders(origin);
   const body = await readRequestBody(req, res);
   if (body === null) {
@@ -729,6 +681,7 @@ async function handleMockRequest(req: http.IncomingMessage, res: http.ServerResp
     return;
   }
 
+  tracker?.readPage?.(body);
   const url = URL.parse(req.url ?? "/", "http://127.0.0.1");
   const page = req.headers.referer ? URL.parse(req.headers.referer) : null;
   const pageParams = page?.searchParams ?? new URLSearchParams();
@@ -764,7 +717,7 @@ async function handleMockRequest(req: http.IncomingMessage, res: http.ServerResp
     body: readFolderRequestBody(rawBody, req.headers["content-type"]),
   };
   let pickedConfig: ProjectConfiguration | null = null;
-  const failures = new Set<MockFailure>();
+  const failures: LookupFailures = new Map();
   const groups = projectSearchGroups(allProjects, page, conditions, savedFolder);
   for (const group of groups) {
     const preferred = preferredName
@@ -828,12 +781,14 @@ async function handleMockRequest(req: http.IncomingMessage, res: http.ServerResp
   }
   let rawConfig: string | null = pickedConfig?.configuration ?? null;
 
+  let folderPath = pickedConfig?.folderPath;
   if (rawConfig == null && access === "local") {
     const fallbackPath = diskCfg.proxyServer.fallbackResponseDirectory;
     for (const key of expandMockPathKeys(lookupKey, tranAliases)) {
       const fromProjectFallback = await readProjectFallbackDummyRaw(fallbackPath, key);
       if (fromProjectFallback != null) {
         rawConfig = fromProjectFallback;
+        if (fallbackPath) folderPath = historyFolderPath({ name: basename(fallbackPath.trim()) });
         break;
       }
     }
@@ -841,7 +796,8 @@ async function handleMockRequest(req: http.IncomingMessage, res: http.ServerResp
 
   if (rawConfig == null) {
     const mockFailure = explainMiss(failures, allProjects, groups, expandMockPathKeys(lookupKey, tranAliases));
-    record?.({ result: "error", tranId, mockFailure });
+    const failedProject = failures.get(mockFailure);
+    record?.({ result: "error", tranId, mockFailure, folderPath: failedProject ? historyFolderPath(failedProject.manifest) : undefined });
     res.setHeader("X-DummyBridge-Mock-Failure", mockFailure);
     res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8", ...cors });
     res.end("no mock response for api");
@@ -852,7 +808,7 @@ async function handleMockRequest(req: http.IncomingMessage, res: http.ServerResp
   try {
     parsed = JSON.parse(rawConfig) as unknown;
   } catch {
-    record?.({ result: "error", tranId, mockFailure: "invalid-json" });
+    record?.({ result: "error", tranId, folderPath, mockFailure: "invalid-json" });
     res.setHeader("X-DummyBridge-Mock-Failure", "invalid-json");
     res.writeHead(500, { "Content-Type": "text/plain; charset=utf-8", ...cors });
     res.end("invalid configuration json");
@@ -882,6 +838,7 @@ async function handleMockRequest(req: http.IncomingMessage, res: http.ServerResp
     tranId: tranId ?? pickedConfig?.tranId,
     apiName: pickedConfig?.apiName || lookupKey,
     apiSource: pickedConfig?.apiSource ?? null,
+    folderPath,
     responseValue: pickedConfig?.value,
     responseLabel: pickedConfig?.label || pickedConfig?.editorType || "Default",
     editorType: pickedConfig?.editorType === "test" || pickedConfig?.editorType === "error" ? pickedConfig.editorType : "default",

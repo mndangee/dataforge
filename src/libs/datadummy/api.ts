@@ -1,18 +1,17 @@
 import { getSavedApiResponsesForProjectApi } from "@/libs/projects/store";
 import type { ProjectApi } from "@/libs/projects/api-identity";
-import { resolveProjectApi } from "@/libs/projects/api-route";
+import type { ResponseCondition } from "@/libs/projects/response-condition";
 import type { SavedApiResponseRow } from "@/libs/projects/store";
 
 export type ApiResponseKind = "local" | "test" | "error";
 
-export interface ApiResponseItem {
+export interface ApiResponseItem extends ResponseCondition {
   type: ApiResponseKind;
   label: string;
   value: string;
   infoText?: string;
   description: string;
   configuration: string;
-  queryParams?: Record<string, string>;
   updatedAt?: string;
   sourceFilePath?: string;
 }
@@ -21,15 +20,6 @@ export interface ApiResponseGroups {
   localResponses: ApiResponseItem[];
   testResponses: ApiResponseItem[];
   errorResponses: ApiResponseItem[];
-}
-
-export interface ActiveApiResponseState {
-  apiName: string;
-  responseValue: string | null;
-  type: "default" | "test" | "error";
-  title: string;
-  description: string;
-  configuration: string;
 }
 
 /** 응답 편집 화면과 목록에서 공통으로 사용하는 응답 유형 */
@@ -110,20 +100,25 @@ function savedRowToApiItem(row: SavedApiResponseRow): ApiResponseItem {
     description: row.description,
     configuration: row.configuration,
     queryParams: row.queryParams,
+    folderCondition: row.folderCondition,
     updatedAt: row.updatedAt,
     sourceFilePath: row.sourceFilePath,
-    infoText: row.queryParams && Object.keys(row.queryParams).length
-      ? `?${Object.entries(row.queryParams).map(([key, value]) => `${key}=${value}`).join("&")}`
-      : undefined,
+    infoText:
+      row.queryParams && Object.keys(row.queryParams).length
+        ? `${row.folderCondition ? "요청 본문 · " : "?"}${Object.entries(row.queryParams)
+            .map(([key, value]) => `${key}=${value}`)
+            .join("&")}`
+        : undefined,
   };
 }
 
 export function filterApiResponses(items: ApiResponseItem[], query: string): ApiResponseItem[] {
   const keyword = query.trim().toLowerCase();
   if (!keyword) return items;
-  return items.filter((item) =>
-    [item.label, item.description, item.infoText].some((field) => field?.toLowerCase().includes(keyword)) ||
-    (item.queryParams && `?${new URLSearchParams(item.queryParams)}`.toLowerCase().includes(keyword)),
+  return items.filter(
+    (item) =>
+      [item.label, item.description, item.infoText].some((field) => field?.toLowerCase().includes(keyword)) ||
+      (!item.folderCondition && item.queryParams && `?${new URLSearchParams(item.queryParams)}`.toLowerCase().includes(keyword)),
   );
 }
 
@@ -139,49 +134,4 @@ export function getApiResponseGroups({ project, endpoint }: ProjectApi): ApiResp
 export function getApiResponseItem({ project, endpoint }: ProjectApi, value: string | null): ApiResponseItem | null {
   const row = getSavedApiResponsesForProjectApi(project.id, endpoint.name).find((item) => item.value === value);
   return row ? savedRowToApiItem(row) : null;
-}
-
-function activeResponseKey({ project, endpoint }: ProjectApi): string {
-  return `active-api-response:v2:${JSON.stringify([project.id, endpoint.id])}`;
-}
-
-export function getStoredActiveApiResponse(api: ProjectApi, configuredValue?: string): ActiveApiResponseState {
-  const name = api.endpoint.name;
-  const rows = getSavedApiResponsesForProjectApi(api.project.id, name);
-  let selected: string | null = null;
-  if (typeof window !== "undefined") {
-    try {
-      selected = window.localStorage.getItem(activeResponseKey(api));
-      if (selected === null) {
-        const legacy = window.localStorage.getItem(`active-api-response:${name}`);
-        if (legacy && resolveProjectApi({ apiName: name })?.project.id === api.project.id) {
-          selected = (JSON.parse(legacy) as ActiveApiResponseState).responseValue;
-        }
-      }
-    } catch {
-      // 손상된 선택 값은 폴더에 저장된 첫 응답으로 복구한다.
-    }
-  }
-  const row =
-    rows.find((item) => item.value === (configuredValue ?? selected)) ??
-    rows.find((item) => item.editorType === "default") ??
-    rows.find((item) => item.editorType === "test") ??
-    rows[0];
-  return {
-    apiName: name,
-    responseValue: row?.value ?? null,
-    type: row?.editorType ?? "default",
-    title: row?.label ?? name,
-    description: row?.description ?? "",
-    configuration: row?.configuration ?? "",
-  };
-}
-
-export function setStoredActiveApiResponse(api: ProjectApi, responseValue: string): void {
-  window.localStorage.setItem(activeResponseKey(api), responseValue);
-}
-
-export function clearStoredActiveApiResponseIfMatches(api: ProjectApi, responseValue: string): void {
-  const key = activeResponseKey(api);
-  if (window.localStorage.getItem(key) === responseValue) window.localStorage.removeItem(key);
 }

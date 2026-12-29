@@ -5,7 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 // Components
 import Header from "@/components/shared/Header";
-import { ImportProjectResultModal, NoticeModal } from "@/components/common/modals";
+import { ImportProjectResultModal, NoticeModal, RegisterApiModal } from "@/components/common/modals";
 import Modal from "@/components/common/Modal";
 import ProjectsList from "@/components/main/ProjectList";
 import ProjectTab, { type ProjectTabValue } from "@/components/main/ProjectTab";
@@ -14,6 +14,7 @@ import DataSettingsCard from "@/components/main/DataSettingsCard";
 import Btn from "@/components/common/Btn";
 // Libs
 import { navigateApp } from "@/libs/app-navigation";
+import { getApiDetailHref } from "@/libs/projects/api-route";
 import {
   DUPLICATE_PROJECT_NAME_MESSAGE,
   analyzeSharedProjectImport,
@@ -22,6 +23,8 @@ import {
   getMockProxyStatus,
   getStartupProxyRecoveryNotice,
   getProjectHref,
+  getEndpointsForProject,
+  requestOpenCreateProjectModal,
   readHomeProjectTabFromUrl,
   subscribeSharedProjectImportProgress,
   type ProjectImportProgress,
@@ -40,6 +43,7 @@ interface HomePageProps {
 }
 
 export default function HomePage({ projects, proxyConnectionState, setProxyConnectionState }: HomePageProps): React.JSX.Element {
+  const [registerApiOpen, setRegisterApiOpen] = useState(false);
   const [folderQuery, setFolderQuery] = useState("");
   const [projectTab, setProjectTab] = useState<ProjectTabValue>(() => readHomeProjectTabFromUrl());
   const [importModal, setImportModal] = useState<{ open: boolean; message: string }>({ open: false, message: "" });
@@ -245,7 +249,34 @@ export default function HomePage({ projects, proxyConnectionState, setProxyConne
       </Modal>
 
       <div className="flex h-full min-h-0 flex-col overflow-hidden">
-        <Header variant="main" title="더미 폴더 관리" onImportProject={requestProjectImport} importBusy={importBusy} />
+        <Header variant="main" title="더미 폴더 관리" onImportProject={requestProjectImport} onRegisterApi={() => setRegisterApiOpen(true)} importBusy={importBusy} />
+        {projects.length ? (
+          <RegisterApiModal
+            isOpen={registerApiOpen}
+            projects={projects}
+            onClose={() => setRegisterApiOpen(false)}
+            onRegistered={(project, name) => {
+              const endpoint = getEndpointsForProject(project.id).find((item) => item.name === name);
+              navigateApp(endpoint ? getApiDetailHref(project.id, endpoint) : getProjectHref(project));
+            }}
+          />
+        ) : (
+          <Modal isOpen={registerApiOpen} size="small" onClose={() => setRegisterApiOpen(false)} showCloseBtn anchorMain>
+            <div className="space-y-5 p-7">
+              <h2 className="typo-title-3 text-label-normal font-bold">API 등록</h2>
+              <p className="typo-body-2-normal text-label-neutral break-keep">API를 저장할 더미 폴더가 없습니다. 빈 폴더를 만들거나 홈에서 더미 데이터를 가져와 주세요.</p>
+              <Btn
+                category="primary"
+                onClick={() => {
+                  setRegisterApiOpen(false);
+                  requestOpenCreateProjectModal({ anchorMain: true });
+                }}
+              >
+                빈 더미 폴더 만들기
+              </Btn>
+            </div>
+          </Modal>
+        )}
 
         <div className="min-h-0 flex-1 overflow-y-auto">
           <div className="mx-auto w-full max-w-[1600px] px-6">

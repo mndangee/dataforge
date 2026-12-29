@@ -2,21 +2,24 @@
 import { useEffect, useMemo, useState } from "react";
 
 // Components
+import DeleteIcon from "@/assets/svg/DeleteIcon";
 import ExpandArrowIcon from "@/assets/svg/ExpandArrowIcon";
 import SearchIcon from "@/assets/svg/SearchIcon";
 import Btn from "@/components/common/Btn";
 import Input from "@/components/common/Input";
 import type { checkBoxObjectType } from "@/components/common/CheckBox";
-import { ConfirmModal, NoticeModal } from "@/components/common/modals";
+import { ConfirmModal, DeleteApiModal, NoticeModal } from "@/components/common/modals";
 import ProjectCard from "@/components/main/ProjectCard";
 import NoProject from "@/components/main/NoProject";
 
 // Libs
 import { navigateApp } from "@/libs/app-navigation";
+import { useFolderTree, type FolderNode } from "@/libs/projects/use-folder-tree";
 import { getApiDetailHref } from "@/libs/projects/api-route";
 import { deleteProjects, formatDeleteProjectUserError, getEndpointsForProject, getProjectApiCount } from "@/libs/projects/store";
 
 // Types
+import type { ProjectApi } from "@/libs/projects/api-identity";
 import type { ApiEndpoint, Project } from "@/types";
 
 interface IProjectListProps {
@@ -28,38 +31,8 @@ interface IProjectListProps {
 
 type TranMatch = { api: ApiEndpoint; label: string };
 
-interface FolderNode {
-  id: string;
-  name: string;
-  project?: Project;
-  children: Map<string, FolderNode>;
-}
-
-// 실제로 JSON이 있는 폴더만 프로젝트다. 경로를 보여 주는 중간 폴더에는 삭제·즐겨찾기를 제공하지 않는다.
-function buildFolderTree(projects: Project[]): FolderNode[] {
-  const roots = new Map<string, FolderNode>();
-  function ensure(nodes: Map<string, FolderNode>, id: string, name: string): FolderNode {
-    const found = nodes.get(id);
-    if (found) return found;
-    const node: FolderNode = { id, name, children: new Map() };
-    nodes.set(id, node);
-    return node;
-  }
-
-  for (const project of projects) {
-    const route = project.importRoute;
-    if (!route) {
-      ensure(roots, `project:${project.id}`, project.name).project = project;
-      continue;
-    }
-    let node = ensure(roots, `collection:${route.collection}`, route.rootName || "가져온 폴더");
-    for (const part of route.directory.split(/[\\/]/).filter(Boolean)) {
-      node = ensure(node.children, `${node.id}/${part}`, part);
-    }
-    node.project = project;
-    node.name = project.name;
-  }
-  return [...roots.values()];
+function describeTran(api: ApiEndpoint): TranMatch {
+  return { api, label: [...new Set([api.tran, api.name, api.description].filter(Boolean))].join(" · ") };
 }
 
 function searchText(value: string): string {
@@ -70,9 +43,9 @@ export default function ProjectsList(props: IProjectListProps): React.JSX.Elemen
   const [isDeleting, setIsDeleting] = useState(false);
   const [selectionMode, setSelectionMode] = useState(false);
   const [checkedFolders, setCheckedFolders] = useState<checkBoxObjectType>({});
+  const [deleteApi, setDeleteApi] = useState<ProjectApi | null>(null);
   const [deleteTargets, setDeleteTargets] = useState<Project[]>([]);
   const [deleteNotice, setDeleteNotice] = useState("");
-  const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
   const [openResult, setOpenResult] = useState<{ projectId: string; query: string } | null>(null);
   const query = searchText(props.query);
   const searching = Boolean(query);
@@ -83,7 +56,7 @@ export default function ProjectsList(props: IProjectListProps): React.JSX.Elemen
       project,
       folderText: searchText([project.name, project.description, project.importRoute?.directory].join("\n")),
       apis: getEndpointsForProject(project.id).map((api) => {
-        const label = [...new Set([api.tran, api.name, api.description].filter(Boolean))].join(" · ");
+        const { label } = describeTran(api);
         return { api, label, text: searchText(label), tran: searchText(api.tran ?? "") };
       }),
     }));
@@ -102,13 +75,11 @@ export default function ProjectsList(props: IProjectListProps): React.JSX.Elemen
       const shown = transactions.length ? transactions : folderMatch ? [] : matches;
       const match = shown.length ? shown[0].label + (shown.length > 1 ? ` 외 ${shown.length - 1}개` : "") : undefined;
       results.push(project);
-      details.set(project.id, { match, transactions });
+      details.set(project.id, { match, transactions: shown });
     }
     return { results, details };
   }, [index, query, props.projects]);
-  const orderedProjects = [...results].sort(
-    (a, b) => Number(b.isFavorite) - Number(a.isFavorite) || new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime(),
-  );
+  const { roots, isExpanded, toggleFolder } = useFolderTree(results, selectionMode || searching);
   const deleteTargetLabel = deleteTargets.length === 1 ? `‘${deleteTargets[0].name}’ 폴더` : `더미 폴더 ${deleteTargets.length}개`;
   const selectedProjects = results.filter((project) => checkedFolders[project.id] === true);
   const allSelected = results.length > 0 && selectedProjects.length === results.length;
@@ -148,27 +119,31 @@ export default function ProjectsList(props: IProjectListProps): React.JSX.Elemen
     }
   };
 
-  const toggleFolder = (id: string): void => {
-    setCollapsed((previous) => {
-      const next = new Set(previous);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  };
+  const deleteAction = (project: Project, endpoint: ApiEndpoint): React.JSX.Element => (
+    <Btn
+      appearance="text"
+      className="typo-caption-1 text-label-neutral hover:text-label-negative focus-visible:text-label-negative inline-flex h-8 shrink-0 items-center gap-1 rounded px-1 whitespace-nowrap"
+      aria-label={`${project.name} ${endpoint.tran || endpoint.name} 트랜 삭제`}
+      onClick={(event) => {
+        event.stopPropagation();
+        setDeleteApi({ project, endpoint });
+      }}
+    >
+      <DeleteIcon className="h-4 w-4" />
+      트랜 삭제
+    </Btn>
+  );
 
   const renderFolder = (node: FolderNode): React.JSX.Element => {
-    const { id, project, name } = node;
-    const children = [...node.children.values()].sort(
-      (a, b) => Number(Boolean(b.project?.isFavorite)) - Number(Boolean(a.project?.isFavorite)) || a.name.localeCompare(b.name, "ko", { numeric: true }),
-    );
-    const expanded = selectionMode || searching || !collapsed.has(id);
+    const { id, project, name, children } = node;
+    const expanded = isExpanded(id);
     const result = project && details.get(project.id);
     const transactions = result?.transactions ?? [];
-    const showMatches = !selectionMode && openResult?.query === query && openResult.projectId === project?.id && transactions.length > 1;
-    const openMatch = (folder: Project): void => {
-      if (transactions.length === 1) navigateApp(getApiDetailHref(folder.id, transactions[0].api));
-      else setOpenResult(showMatches ? null : { projectId: folder.id, query });
+    const apiCount = project ? getProjectApiCount(project.id) : 0;
+    const showMatches = !selectionMode && openResult?.query === query && openResult.projectId === project?.id && transactions.length !== 1;
+    const rows = showMatches && project ? (transactions.length ? transactions : getEndpointsForProject(project.id).map(describeTran)) : [];
+    const toggleApis = (): void => {
+      if (project) setOpenResult(showMatches ? null : { projectId: project.id, query });
     };
     return (
       <li key={id}>
@@ -188,9 +163,18 @@ export default function ProjectsList(props: IProjectListProps): React.JSX.Elemen
           {project ? (
             <ProjectCard
               project={project}
-              apiCount={getProjectApiCount(project.id)}
+              apiCount={apiCount}
+              onToggleApis={!transactions.length && apiCount ? toggleApis : undefined}
+              apisExpanded={showMatches}
+              matchedAction={
+                transactions.length === 1 ? (
+                  deleteAction(project, transactions[0].api)
+                ) : transactions.length > 1 ? (
+                  <span className="typo-caption-1 text-label-neutral">{transactions.length}건 일치</span>
+                ) : undefined
+              }
               searchMatch={result?.match}
-              onOpenMatch={transactions.length ? () => openMatch(project) : undefined}
+              onOpenMatch={transactions.length === 1 ? () => navigateApp(getApiDetailHref(project.id, transactions[0].api)) : transactions.length ? toggleApis : undefined}
               matchesExpanded={transactions.length > 1 ? showMatches : undefined}
               onRequestDelete={() => setDeleteTargets([project])}
               selectionMode={selectionMode}
@@ -205,19 +189,20 @@ export default function ProjectsList(props: IProjectListProps): React.JSX.Elemen
             </div>
           )}
         </div>
-        {project && showMatches && (
-          <ul aria-label={`${name} 트랜 검색 결과`} className="max-h-64 overflow-y-auto border-b border-gray-100 bg-gray-50 py-1">
+        {project && rows.length > 0 && (
+          <ul aria-label={`${name} 트랜 ${transactions.length ? "검색 결과" : "목록"}`} className="max-h-64 overflow-y-auto border-b border-gray-100 bg-gray-50 py-1">
             {/* 폴더명 시작선까지 트리 여백·화살표 36px + 즐겨찾기 영역·간격 40px */}
-            {transactions.map(({ api, label }) => (
-              <li key={api.id}>
+            {rows.map(({ api, label }) => (
+              <li key={api.id} className="flex items-center gap-2 pr-4 sm:pr-5">
                 <Btn
                   appearance="text"
-                  className="typo-body-2-normal text-label-normal hover:text-label-primary hover:bg-background-primary-weak block w-full truncate py-2 pr-5 pl-[76px] text-left"
+                  className="typo-body-2-normal text-label-normal hover:text-label-primary hover:bg-background-primary-weak block min-w-0 flex-1 truncate py-2 pl-[76px] text-left"
                   title={label}
                   onClick={() => navigateApp(getApiDetailHref(project.id, api))}
                 >
                   {label}
                 </Btn>
+                {deleteAction(project, api)}
               </li>
             ))}
           </ul>
@@ -286,7 +271,7 @@ export default function ProjectsList(props: IProjectListProps): React.JSX.Elemen
           </div>
           {results.length > 0 ? (
             <ul className="border-border-enabled mt-4 overflow-hidden rounded-xl border bg-white" aria-label="더미 폴더 목록">
-              {buildFolderTree(orderedProjects).map(renderFolder)}
+              {roots.map(renderFolder)}
             </ul>
           ) : (
             <div className="border-border-enabled mt-4 flex flex-col items-center gap-3 rounded-xl border bg-white px-4 py-12">
@@ -300,6 +285,7 @@ export default function ProjectsList(props: IProjectListProps): React.JSX.Elemen
       ) : (
         <NoProject />
       )}
+      <DeleteApiModal target={deleteApi} onClose={() => setDeleteApi(null)} />
       <ConfirmModal
         isOpen={deleteTargets.length > 0}
         title="선택한 더미 폴더를 삭제할까요?"

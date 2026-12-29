@@ -1,6 +1,6 @@
 import type { FolderDeleteResult, FolderDeleteTarget } from "../../types/folder-deletion";
 import type { MockSelectionChange } from "../../libs/projects/mock-selection";
-import type { ProxyRequestRecord } from "../../types/proxy-request";
+import type { ProxyRequestRecord, RequestHistoryUpdates } from "../../types/proxy-request";
 import type { ApiIdentity } from "../../libs/projects/api-identity";
 import type { AppProxyConfig, LinkedClientEntry } from "@/types";
 
@@ -90,11 +90,21 @@ export interface ProjectFsApi {
     { ok: true; cleared: boolean } | { ok: false; error: string }
   >;
   deleteApi: (folderName: string, apiId: string) => Promise<{ ok: true } | { ok: false; error: string }>;
-  getResponsesStore: (folderName: string) => Promise<{ version: number; byApiName: Record<string, unknown[]> }>;
+  getResponsesStore: (folderName: string) => Promise<{ version: number; byApiName: Record<string, unknown[]>; hasFolderSource?: boolean }>;
   upsertApiResponse: (
     folderName: string,
     apiName: string,
-    payload: { value: string | null; label: string; description: string; editorType: string; configuration: string; queryParams?: Record<string, string>; expectedUpdatedAt?: string; allowJson5Conversion?: boolean },
+    payload: {
+      value: string | null;
+      label: string;
+      description: string;
+      editorType: string;
+      configuration: string;
+      queryParams?: Record<string, string>;
+      expectedUpdatedAt?: string;
+      allowJson5Conversion?: boolean;
+      expectFolderSource?: boolean;
+    },
     target?: ApiIdentity,
   ) => Promise<{ ok: true; value: string } | { ok: false; error: string }>;
   deleteApiResponse: (folderName: string, apiName: string, responseValue: string, target?: ApiIdentity) => Promise<{ ok: true } | { ok: false; error: string }>;
@@ -166,7 +176,9 @@ export interface ProjectFsApi {
       solution?: string;
     }>;
   }>;
+  getHistoryApiNames: () => Promise<[string, string][]>;
   getRecentProxyRequests: () => Promise<ProxyRequestRecord[]>;
+  getRequestHistoryUpdates: (latestId: string) => Promise<RequestHistoryUpdates>;
   onRequestHistoryChanged: (listener: () => void) => () => void;
   clearRecentProxyRequests: () => Promise<{ ok: true }>;
 }

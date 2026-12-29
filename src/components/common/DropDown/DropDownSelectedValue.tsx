@@ -11,13 +11,13 @@ export interface IDropDownSelectedValueProps {
   selectedText?: string;
 }
 
-export function DropDownSelectedValue({ props, category, dropDownOpen, selectedText }: IDropDownSelectedValueProps) {
-  const selectedValueText = selectedText ?? props.checkedData.value;
+export function DropDownSelectedValue({ props: field, category, dropDownOpen, selectedText }: IDropDownSelectedValueProps): React.JSX.Element {
+  const selectedValueText = selectedText ?? field.checkedData.value;
 
   const dropDownDefaultSize: Record<DropDownSizeType, string> = {
     large: "h-10 px-5 py-4 typo-body-2-normal",
     medium: "h-[40px] px-5 typo-body-2-normal",
-    small: "h-8  px-4 [6px] typo-caption-1",
+    small: "h-8 px-4 typo-caption-1",
   };
 
   const dropDownFluidSize: Record<DropDownSizeType, string> = {
@@ -27,49 +27,23 @@ export function DropDownSelectedValue({ props, category, dropDownOpen, selectedT
   };
 
   const dropDownCategory: Record<DropDownCategoryType, string> = {
-    default: `${dropDownDefaultSize[props.size]} font-medium`,
-    fluid: `${dropDownFluidSize[props.size]} font-medium`,
+    default: `${dropDownDefaultSize[field.size]} font-medium`,
+    fluid: `${dropDownFluidSize[field.size]} font-medium`,
   };
 
   return (
     <div
-      className={`
-        ${dropDownCategory[category]}
-        ${props.readonly && "!hover:outline-neutral-100 !cursor-no-drop"}
-        ${props.error && "!hover:outline-negative-500 !bg-negative-50 !outline-negative-500"}
-        ${dropDownOpen && (props.error ? "outline-2 !outline-negative-500" : "outline-2 !outline-neutral-500")}
-        ${props.backgroundClassName ? props.backgroundClassName : "bg-background-white"} cn-between cursor-pointer rounded-3 outline outline-1 outline-neutral-100 hover:outline-neutral-500
-      `}
+      className={` ${dropDownCategory[category]} ${field.readonly ? "outline-border-week cursor-not-allowed" : "outline-border-enabled hover:outline-border-primary/70 group-focus-within/dropdown:outline-border-primary/70 cursor-pointer group-focus-within/dropdown:outline-2"} ${field.error ? "!outline-border-negative" : ""} ${field.backgroundClassName ?? "bg-background-white"} cn-between rounded-4 outline outline-1`}
     >
-      <div className="flex-auto">
-        {category === "fluid" && (
-          <DropDownLabel
-            className={`${props.size === "small" && "!typo-caption-2"} typo-caption-1 font-medium text-neutral-300`}
-            {...props}
-          />
-        )}
+      <div className="min-w-0 flex-auto" title={selectedValueText}>
+        {category === "fluid" && <DropDownLabel className={`${field.size === "small" && "!typo-caption-2"} typo-caption-1 font-medium text-neutral-300`} {...field} />}
 
-        <div
-          className={`
-                ${props.readonly && "!text-neutral-400"} 
-                ${props.error && "!text-negative-500"}
-                ${props.placeHolder && selectedValueText === "" && "!text-neutral-200"} 
-                text-neutral-800
-              `}
-        >
-          {selectedValueText !== "" ? selectedValueText : props.placeHolder ? props.placeHolder : ""}
+        <div className={`truncate ${field.readonly ? "text-label-disabled" : !selectedValueText ? "text-label-assistant" : "text-label-normal"}`}>
+          {selectedValueText !== "" ? selectedValueText : field.placeHolder ? field.placeHolder : ""}
         </div>
       </div>
 
-      <div
-        className={`
-          ${props.readonly && "[&_path]:!fill-neutral-400"}
-          ${props.error && "[&_path]:!fill-negative-500"}
-          flex-[0_0_20px] [&_path]:fill-neutral-800
-        `}
-      >
-        {dropDownOpen ? <DropdownUp /> : <DropdownDown />}
-      </div>
+      <div className={`flex-[0_0_20px] ${field.readonly ? "[&_path]:fill-label-disabled" : "[&_path]:fill-label-normal"}`}>{dropDownOpen ? <DropdownUp /> : <DropdownDown />}</div>
     </div>
   );
 }

@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { constants, promises as fs } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 
-import { checkEntry } from "./project-paths";
+import { checkEntry, isSafeProjectFolderName } from "./project-paths";
 
 export const MAX_IMPORT_JSON_BYTES = 10 * 1024 * 1024;
 
@@ -28,7 +28,7 @@ export function validFolderJsonPath(path: string): boolean {
   );
 }
 
-async function checkOriginal(root: string, path: string): Promise<string> {
+async function checkedParent(root: string, path: string): Promise<string> {
   if (!isAbsolute(root) || !validFolderJsonPath(path)) throw new Error("invalid-path");
   await checkEntry(root, "directory");
   const parts = path.split("/");
@@ -37,18 +37,107 @@ async function checkOriginal(root: string, path: string): Promise<string> {
     parent = join(parent, part);
     await checkEntry(parent, "directory");
   }
-  const file = join(root, ...parts);
+  return parent;
+}
+
+async function checkOriginal(root: string, path: string): Promise<string> {
+  const parent = await checkedParent(root, path);
+  const file = join(parent, basename(path));
   await checkEntry(file, "file");
   const resolved = relative(root, await fs.realpath(file)).split(sep).join("/");
   if (resolved !== path) throw new Error("outside-root");
   return file;
 }
 
-type SyncError = "source-unavailable" | "source-changed" | "source-write-failed" | "source-invalid-json" | "source-confirm-json5";
+type SyncError = "source-invalid-name" | "source-unavailable" | "source-changed" | "source-write-failed" | "source-invalid-json" | "source-confirm-json5";
 
 export class SourceError extends Error {
   constructor(public readonly code: SyncError) {
     super(code);
+  }
+}
+
+function serializeFolderJson(configuration: string): string {
+  try {
+    const data: unknown = JSON.parse(configuration);
+    const object = (value: unknown): boolean => !!value && typeof value === "object" && !Array.isArray(value);
+    if (!(Array.isArray(data) ? data.every(object) : object(data))) throw new Error();
+    const output = JSON.stringify(data, null, 2);
+    if (Buffer.byteLength(output) > MAX_IMPORT_JSON_BYTES) throw new Error();
+    return output;
+  } catch {
+    throw new SourceError("source-invalid-json");
+  }
+}
+
+type SaveWithSource = (next: FolderJson, write: () => Promise<void>) => Promise<void>;
+
+/** 원본 폴더에서 비어 있는 이름을 정하고 앱 저장 단계에서만 새 파일을 연다. */
+export async function createFolderJson(
+  root: string,
+  directory: string,
+  tran: string,
+  configuration: string,
+  reserved: Iterable<string>,
+  dump: boolean,
+  save: SaveWithSource,
+): Promise<void> {
+  const output = serializeFolderJson(configuration);
+  if (!isSafeProjectFolderName(tran) || tran.startsWith(".") || tran.toLowerCase() === "project" || Buffer.byteLength(tran) > 220) {
+    throw new SourceError("source-invalid-name");
+  }
+  const prefix = directory ? directory + "/" : "";
+  const checkDirectory = async (): Promise<string> => {
+    const parent = await checkedParent(root, prefix + "check.json");
+    const resolved = relative(root, await fs.realpath(parent))
+      .split(sep)
+      .join("/");
+    if (resolved !== directory) throw new Error("outside-root");
+    return parent;
+  };
+  const key = (name: string): string => name.normalize("NFC").toLowerCase();
+  const parent = await checkDirectory().catch(() => {
+    throw new SourceError("source-unavailable");
+  });
+  try {
+    const taken = new Set((await fs.readdir(parent)).map(key));
+    // 원본이 잠시 사라진 기존 응답에도 같은 경로를 다시 배정하지 않는다.
+    for (const path of reserved) {
+      if (path.startsWith(prefix)) taken.add(key(path.slice(prefix.length)));
+    }
+    const candidate = (n: number): string => (dump ? tran.replace(".", "_") + "_" + n + "_Local.json" : tran + (n === 1 ? "" : ".local-" + n) + ".json");
+    let number = 1;
+    if (dump) {
+      const start = key(tran).replace(".", "_") + "_";
+      for (const file of taken) {
+        const normalized = file.replaceAll(".", "_");
+        if (!normalized.startsWith(start)) continue;
+        const id = Number(normalized.slice(start.length).split("_")[0]);
+        if (Number.isSafeInteger(id) && id >= number) number = id + 1;
+      }
+    }
+    while (taken.has(key(candidate(number))) && Number.isSafeInteger(number)) number++;
+    if (!Number.isSafeInteger(number)) throw new SourceError("source-invalid-name");
+    const path = prefix + candidate(number);
+    await save(folderJson(path, output), async () => {
+      const file = join(await checkDirectory(), basename(path));
+      // wx는 이름 결정 후 다른 프로세스가 파일을 만든 경우에도 덮어쓰지 않는다.
+      const handle = await fs.open(file, "wx");
+      try {
+        try {
+          await handle.writeFile(output, "utf8");
+        } finally {
+          await handle.close();
+        }
+      } catch (error) {
+        await fs.unlink(file).catch(() => {});
+        throw error;
+      }
+    });
+  } catch (error) {
+    if (error instanceof SourceError) throw error;
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") throw new SourceError("source-changed");
+    throw new SourceError("source-write-failed");
   }
 }
 
@@ -59,19 +148,9 @@ export async function saveFolderJson(
   configuration: string,
   normalizeLegacy: (raw: string) => string,
   allowJson5Conversion: boolean,
-  save: (next: FolderJson, replace: () => Promise<void>) => Promise<void>,
+  save: SaveWithSource,
 ): Promise<void> {
-  let output: string;
-  try {
-    const data: unknown = JSON.parse(configuration);
-    const object = (value: unknown): boolean => !!value && typeof value === "object" && !Array.isArray(value);
-    if (!(Array.isArray(data) ? data.every(object) : object(data))) throw new Error();
-    output = JSON.stringify(data, null, 2);
-    if (Buffer.byteLength(output) > MAX_IMPORT_JSON_BYTES) throw new Error();
-  } catch {
-    throw new SourceError("source-invalid-json");
-  }
-
+  let output = serializeFolderJson(configuration);
   const file = await checkOriginal(root, source.relativePath).catch(() => {
     throw new SourceError("source-unavailable");
   });

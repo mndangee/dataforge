@@ -40,7 +40,7 @@ async function seedFolder(profile, slug, name, extra = []) {
   if (slug === "alpha") byApiName.soloApi = [{ ...row, configuration: JSON.stringify({ owner: "Solo" }) }];
   if (slug === "beta") {
     byApiName.conditionApi = [
-      row,
+      { ...row, id: "condition-default", value: "condition-default", label: "Condition default" },
       {
         ...row, id: "saved-import", value: "saved-import", editorType: "test", label: "Imported option",
         description: "가져온 파일: DEMO.CONDITION/mode/show.json", folderCondition: true, queryParams: { mode: "show" },
@@ -66,7 +66,7 @@ async function seedFolder(profile, slug, name, extra = []) {
     ];
   }
   const files = [
-    ["project.json", { version: 1, id: slug, name, folderName: slug, createdAt: stamp, updatedAt: stamp }],
+    ["project.json", { version: 1, id: slug, name, folderName: slug, createdAt: stamp, updatedAt: stamp, apiMetadataSources: [join(profile, "interfaces.js")] }],
     ["apis/index.json", [api, ...extra]],
     ["apis/responses-store.json", { version: 1, byApiName }],
   ];
@@ -91,6 +91,7 @@ async function getPorts() {
 }
 
 function checkRestoredTypes(history) {
+  assert.ok(!history.some((row) => row.id === "expired"), "7일이 지난 요청 제외");
   assert.equal(history.find((row) => row.id === "previous-import")?.editorType, "default", "구버전 폴더의 조건 응답");
   assert.equal(history.find((row) => row.id === "previous-user")?.editorType, "test", "직접 만든 테스트 응답 유지");
 }
@@ -150,7 +151,7 @@ async function verifyRequestTranIds(call, clientPort, mockPort, upstreamPort) {
     const previous = (await call("getRecentProxyRequests"))[0]?.id;
     const response = await fetch(`http://127.0.0.1:${clientPort}${path}`, { method: "POST", ...options });
     const text = await response.text();
-    for (const key of ["tran-id", "mock-failure", "division"]) {
+    for (const key of ["tran-id", "mock-failure", "division", "history-folder"]) {
       assert.equal(response.headers.has("x-dummybridge-" + key), false, name);
     }
     const [record] = await call("getRecentProxyRequests");
@@ -186,8 +187,23 @@ async function verifyRequestTranIds(call, clientPort, mockPort, upstreamPort) {
     }
 
     checkRestoredTypes(await call("getRecentProxyRequests"));
-    for (const [mode, owner, type] of [["show", "Imported", "default"], ["manual", "User", "test"]]) {
-      const { record, text } = await post("response-source", { headers: { header: header("DEMO.CONDITION") } }, { mode });
+    // 이전 버전이 저장한 폴더 조건은 재가져오기 없이 요청 본문을 사용한다.
+    for (const [payload, query, owner, type] of [
+      [{ mode: "show" }, {}, "Imported", "default"],
+      [{ body: { mode: "show" } }, { mode: "other" }, "Imported", "default"],
+      [{ requestMessage: { body: { mode: "show" } } }, {}, "Imported", "default"],
+      [{}, { mode: "show" }, "Beta", "default"],
+      [{ mode: "manual" }, {}, "Beta", "default"],
+      [{}, { mode: "manual" }, "User", "test"],
+    ]) {
+      const { record, text } = await post(
+        "response-source",
+        {
+          headers: { header: header("DEMO.CONDITION"), "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        },
+        query,
+      );
       assert.equal(JSON.parse(text).responseMessage.body.owner, owner);
       assert.equal(record.editorType, type, owner);
     }
@@ -209,8 +225,29 @@ async function verifyRequestTranIds(call, clientPort, mockPort, upstreamPort) {
     const fourth = await fromPage("other/?state=Detail&product=not-in-history");
     const back = await fromPage("sample/?state=Start");
     assert.equal(new Set([first, second, third, fourth, back]).size, 5, "화면, 상품, 경로 변경과 이전 화면 재방문 구분");
+    const firstId = JSON.stringify({ tranId: other, pageId: "not-in-history-1" });
+    const nextId = JSON.stringify({ tranId: other, pageId: "not-in-history-2" });
+    const sameScreen = await post("screen-header", { headers: { header: firstId } });
+    const changedScreen = await post("screen-form", { body: new URLSearchParams({ header: nextId }) });
+    const repeated = await post("screen-body", { body: JSON.stringify({ requestMessage: { header: nextId } }) });
+    assert.equal(sameScreen.record.pageGroup, back);
+    assert.notEqual(changedScreen.record.pageGroup, back, "주소가 그대로여도 요청 헤더에서 화면 ID가 변경되면 구분");
+    assert.equal(repeated.record.pageGroup, changedScreen.record.pageGroup, "같은 화면에서 구분선 반복 방지");
+    assert.ok(!JSON.stringify(changedScreen.record).includes("not-in-history"));
     const empty = await post("empty", { headers: { header: header("DEMO.JSON") } });
     assert.equal(empty.record.mockFailure, "no-response");
+    for (const [id, failure] of [
+      ["DEMO.BODYONLY", "missing-default"],
+      ["DEMO.QUERYONLY", "conditions"],
+    ]) {
+      const missed = await post("no-fallback", {
+        headers: { header: header(id), "Content-Type": "application/json" },
+        body: JSON.stringify({ requestMessage: { body: { mode: "not-in-history" } } }),
+      });
+      assert.equal(missed.record.result, "upstream");
+      assert.equal(missed.record.mockFailure, failure);
+      assert.ok(!JSON.stringify(missed.record).includes("not-in-history"));
+    }
     const badJson = await post("invalid-json", { headers: { header: header("DEMO.INVALID") } });
     assert.equal(badJson.status, 500);
     assert.equal(badJson.record.result, "error");
@@ -249,6 +286,8 @@ async function verifyRequestTranIds(call, clientPort, mockPort, upstreamPort) {
       assert.equal(after.length, before.length + 1, path + " 요청 한 건당 기록 한 개");
       assert.equal(after[0].tranId, other);
       assert.equal(after[0].apiSource.apiId, "solo-id");
+      assert.equal(after[0].folderPath, "Alpha");
+      assert.equal(response.headers.has("x-dummybridge-history-folder"), false, "내부 포트 직접 호출도 폴더 정보는 비공개");
       assert.equal(after[0].editorType, "default");
       assert.equal(after[0].method, method);
       assert.equal(after[0].path, byPath ? path.split("?")[0] : "/api");
@@ -288,10 +327,12 @@ async function verifyRequestTranIds(call, clientPort, mockPort, upstreamPort) {
     assert.equal(duplicate.record.tranId, tranId);
     assert.equal(duplicate.record.selectionRequired, true);
     assert.equal(duplicate.record.mockFailure, "multiple-folders");
+    assert.equal(duplicate.record.folderPath, undefined, "복수 폴더 후보에서 임의로 표시하지 않음");
     assert.deepEqual(duplicate.record.candidateFolders.map((folder) => folder.folderName).sort(), ["alpha", "beta"]);
     await update({ mockTranFolderSelections: { [tranId]: "beta" } });
     const selected = await post("selected", { headers: { header: header(tranId) }, body: body(other) });
     assert.equal(selected.record.apiSource.projectId, "beta");
+    assert.equal(selected.record.folderPath, "Beta");
     assert.equal(selected.record.tranId, tranId);
     assert.equal(JSON.parse(selected.text).responseMessage.body.owner, "Beta active");
 
@@ -438,6 +479,8 @@ async function verifyFileReuse(call, profile, clientPort) {
     const store = JSON.parse(await readFile(betaStore, "utf8"));
     store.byApiName["DEMO.DISK"] = [{ ...store.byApiName.detailApi[0], configuration: JSON.stringify({ owner: "Disk" }) }];
     store.byApiName["DEMO.ERROR"] = [{ ...store.byApiName.detailApi[0], editorType: "error", label: "Expected error" }];
+    store.byApiName["DEMO.BODYONLY"] = [store.byApiName.conditionApi[1]];
+    store.byApiName["DEMO.QUERYONLY"] = [store.byApiName.conditionApi[2]];
     store.byApiName["DEMO.INVALID"] = [{ ...store.byApiName.detailApi[0], configuration: "{broken" }];
     await writeFile(betaStore + ".new", JSON.stringify(store));
     await fs.rename(betaStore + ".new", betaStore);
@@ -841,7 +884,7 @@ async function verify(contents, profile) {
     await search("Detail test", responseFilter);
     await click("Array.from(document.querySelectorAll('#app-main .typo-body-1-normal')).find(el => el.textContent === 'Detail test')", "상세 테스트 응답 선택");
     await verifyLiveResponseChange(call, profile, clientPort, port, async () => {
-      await waitFor("Array.from(document.querySelectorAll('#app-main .typo-heading-2')).some(el => el.textContent === 'Detail test')", "적용할 테스트 응답 제목");
+      await waitFor("document.querySelector('#app-main [role=status] .typo-heading-2')?.textContent === '자동 선택'", "적용 전에는 자동 선택 유지");
       await clickButton("응답으로 사용");
       await waitFor("Array.from(document.querySelectorAll('#app-main .typo-heading-2')).some(el => el.textContent === 'Detail test' && el.nextElementSibling?.textContent === '사용 중')", "상세 테스트 응답 적용");
       assert.equal((await call("getAppProxyConfig")).mockResponseValuesByApi?.beta?.["beta-detail"], "detail-test", "UI에 표시한 응답 선택을 디스크에 저장");
@@ -861,6 +904,11 @@ async function verify(contents, profile) {
     await click(`document.querySelector('a[title="sharedApi"]')?.parentElement.parentElement.querySelector('button[aria-expanded]')`, "목록에서 공유 API 응답 펼치기");
     await clickButton("응답으로 사용");
     await waitFor("Array.from(document.querySelectorAll('span')).some(el => el.textContent === '사용 중')", "목록에서 Alpha 공유 응답 적용");
+    await clickButton("선택 해제");
+    await waitFor(`!${button("선택 해제")} && !!(${button("응답으로 사용")})`, "폴더 목록에서 자동 선택 복구");
+    assert.equal((await call("getAppProxyConfig")).mockResponseValuesByApi.alpha["alpha-api"], null);
+    await clickButton("응답으로 사용");
+    await waitFor(`!!(${button("선택 해제")})`, "목록에서 수동 선택 복구");
     await navigate(`/api/sharedApi?projectId=beta&apiId=${betaId}`);
     await waitFor("document.querySelector('#app-main')?.innerText.includes('Beta description')", "Beta 공유 응답 상세");
     await click("Array.from(document.querySelectorAll('#app-main .typo-body-1-normal')).find(el => el.textContent === 'Beta response')", "같은 응답 ID 선택");
@@ -889,6 +937,15 @@ async function verify(contents, profile) {
     const radios = "Array.from(document.querySelectorAll('input[name=dummy-folder-selection]'))";
     await waitFor(`${radios}.length === 2`, "공통 라디오 후보 두 개");
     assert.ok(await js(`(${button("이 폴더 사용")}).disabled`));
+    const folderFilter = `document.querySelector('input[aria-label="사용할 더미 폴더 검색"]')`;
+    await search("  bETA  ", folderFilter);
+    await waitFor(`${radios}.length === 1 && ${radios}[0].value === "beta"`, "히스토리에서 폴더 이름 검색");
+    await click(`${radios}[0]`, "검색한 폴더 선택");
+    await waitFor(`!(${button("이 폴더 사용")}).disabled`, "선택한 폴더 적용 가능");
+    await search("not-a-folder", folderFilter);
+    await waitFor(`!${radios}.length && (${button("이 폴더 사용")}).disabled && ${dialog}.innerText.includes("검색과 일치하는 폴더가 없습니다")`, "숨겨진 폴더 오선택 방지");
+    await search("", folderFilter);
+    await waitFor(`${radios}.length === 2`, "더미 폴더 검색 초기화");
     const controlsFit = await js(`(() => {
       const save = ${button("이 폴더 사용")};
       const actions = save.parentElement;
@@ -920,7 +977,10 @@ async function verify(contents, profile) {
     // 렌더러는 주기적으로 기록을 갱신하므로 마지막 요청까지 반영된 후 검색을 시작한다.
     const list = `${popup}.querySelector("header").nextElementSibling`;
     const atBottom = `(${list}.scrollHeight - ${list}.clientHeight - ${list}.scrollTop < 2)`;
-    await waitFor(`${historyButtons}.some(b => b.innerText.includes("DEMO.ABSENT") && b.innerText.includes("연결 실패"))`, "경로로 호출한 미등록 트랜도 기록에 표시");
+    await waitFor(
+      `${historyButtons}.some(b => b.innerText.includes("DEMO.ABSENT") && b.innerText.includes("해당 폴더에 해당 더미데이터가 없습니다") && b.disabled)`,
+      "경로로 호출한 미등록 트랜도 기록에 표시",
+    );
     const initialCount = (await call("getRecentProxyRequests")).length;
     await waitFor(`${historyButtons}.length === ${initialCount} && ${list}.scrollTop > 0 && ${atBottom}`, "열면 가장 최근 요청까지 스크롤");
     assert.equal(await requestOwner("DEMO.SOLO"), "Solo");
@@ -932,18 +992,79 @@ async function verify(contents, profile) {
     assert.equal(await js(`${list}.scrollTop`), 0, "이전 기록을 보는 중에는 스크롤 유지");
     const historyCount = (await call("getRecentProxyRequests")).length;
     const dividers = `${popup}.querySelectorAll('[role="separator"][aria-label="페이지 전환"]')`;
-    assert.equal(await js(`${dividers}.length`), 8, "화면 전환과 새로고침마다 헤더 한 개");
+    assert.equal(await js(`${dividers}.length`), 9, "화면 전환과 새로고침마다 헤더 한 개");
     assert.ok(await js(`${historyButtons}.some(b => b.innerText.includes("Imported option") && b.innerText.includes("로컬 응답"))`));
     assert.ok(await js(`${historyButtons}.some(b => b.innerText.includes("Manual option") && b.innerText.includes("테스트 응답"))`));
     assert.ok(await js(`Array.from(${dividers}).every(line =>
-      line.textContent.includes("화면 전환") && line.offsetHeight === 28
+      line.textContent.includes("화면 전환") && line.offsetHeight >= 32 && line.querySelector("time")?.innerText.length === 8
+      && line.querySelectorAll("span").length === 2 && Array.from(line.querySelectorAll("span")).every(bar => bar.offsetHeight >= 2 && bar.offsetWidth > 50)
       && line.nextElementSibling?.tagName === "BUTTON" && line.offsetWidth === line.nextElementSibling.offsetWidth
-      && getComputedStyle(line).backgroundColor !== "rgba(0, 0, 0, 0)")`), "화면 전환 헤더가 바로 아래 요청 카드 너비로 보여야 함");
+      && getComputedStyle(line).backgroundColor === "rgb(71, 85, 105)" && getComputedStyle(line).color === "rgb(255, 255, 255)")`),
+      "짙은 화면 전환 헤더가 바로 아래 요청 카드 너비로 보여야 함",
+    );
     assert.equal(await js(`${popup}.innerText.includes("디비전")`), false);
-    assert.ok(await js(`${historyButtons}.some(b => b.innerText.includes("DEMO.TIMING") && b.innerText.includes("연결 실패") && b.innerText.includes("등록된 트랜이 없습니다") && b.innerText.includes("프로젝트 서버에서 응답"))`));
+    assert.ok(
+      await js(
+        `${historyButtons}.some(b => b.innerText.includes("DEMO.TIMING") && b.innerText.includes("해당 폴더에 해당 더미데이터가 없습니다") && b.innerText.includes("연결 실패") && b.innerText.includes("트랜 ID가 이 폴더에 등록되어 있는지") && b.innerText.includes("프로젝트 서버에서 응답"))`,
+      ),
+    );
     assert.ok(await js(`${historyButtons}.some(b => b.innerText.includes("Detail test") && b.innerText.includes("테스트 응답"))`));
-    assert.ok(await js(`${historyButtons}.some(b => b.innerText.includes("DEMO.ERROR") && b.innerText.includes("에러 응답") && !b.innerText.includes("연결 실패"))`));
-    for (const text of ["  demo.timing  ", "DETAILAPI", "Alpha response", "프로젝트 서버에서 응답", "연결 실패", "테스트 응답", "요청에서 트랜 ID", "200"]) {
+    assert.ok(
+      await js(
+        `${historyButtons}.some(b => b.innerText.includes("DEMO.ERROR") && b.innerText.includes("에러 응답") && !b.innerText.includes("연결 실패") && !b.innerText.includes("해당 폴더에 해당 더미데이터가 없습니다"))`,
+      ),
+    );
+    assert.ok(
+      await js(`(() => {
+      const matchesBadge = (text, background, color) => {
+        const el = Array.from(${popup}.querySelectorAll("section button span")).find(b => b.textContent === text);
+        if (!el) return;
+        const style = getComputedStyle(el);
+        if (style.fontSize !== "11px" || el.offsetHeight !== 20 || parseFloat(style.borderTopLeftRadius) < 10) return;
+        return style.backgroundColor === background && style.color === color;
+      };
+      return matchesBadge("로컬 응답", "rgb(232, 248, 241)", "rgb(9, 100, 71)")
+        && matchesBadge("테스트 응답", "rgb(100, 65, 188)", "rgb(255, 255, 255)")
+        && matchesBadge("에러 응답", "rgb(255, 240, 243)", "rgb(163, 29, 64)");
+    })()`),
+      "로컬·테스트·에러 응답 배지의 배경색과 글자색 구분",
+    );
+    assert.ok(
+      await js(
+        `${historyButtons}.some(b => b.innerText.includes("DEMO.JSON") && b.innerText.includes("해당 폴더에 해당 더미데이터가 없습니다") && b.innerText.includes("응답을 추가해 주세요") && b.disabled)`,
+      ),
+    );
+    assert.ok(await js(`${historyButtons}.some(b => b.innerText.includes("DEMO.INVALID") && !b.innerText.includes("해당 폴더에 해당 더미데이터가 없습니다"))`));
+    assert.ok(
+      await js(`${historyButtons}.some(b => b.innerText.includes("이전 단일 API 기록") && b.innerText.includes("응답 폴더") && b.querySelector("bdi")?.textContent === "Alpha")`),
+    );
+    assert.ok(
+      await js(`${historyButtons}.some(b => b.innerText.includes("DEMO.SHARED") && b.innerText.includes("Beta response") && b.querySelector("bdi")?.textContent === "Beta")`),
+    );
+    assert.ok(
+      await js(`${historyButtons}.some(b => b.innerText.includes("DEMO.BODYONLY") && b.innerText.includes("조회 폴더") && b.querySelector("bdi")?.textContent === "Beta")`),
+    );
+    await search("bEtA", historySearch);
+    await waitFor(
+      `${historyButtons}.some(b => b.innerText.includes("Detail test") && b.innerText.includes("응답 폴더") && b.querySelector("bdi")?.textContent === "Beta")`,
+      "폴더명만으로 응답 기록 검색",
+    );
+    await search("디폴트", historySearch);
+    await waitFor(
+      `${historyButtons}.length === 1 && ${historyButtons}[0].innerText.includes("DEMO.BODYONLY") && ${historyButtons}[0].innerText.includes("기본 응답이 없습니다")`,
+      "본문 조건 불일치에만 기본 응답 없음 안내",
+    );
+    await search("missingByName", historySearch);
+    await waitFor(
+      `${historyButtons}.some(b => b.innerText.includes("DEMO.UNKNOWN") && b.innerText.includes("해당 폴더에 해당 더미데이터가 없습니다") && b.disabled)`,
+      "API 정보 파일에서만 찾은 이름으로 미등록 트랜 검색",
+    );
+    await search("더미 없음", historySearch);
+    await waitFor(
+      `${historyButtons}.length && ${historyButtons}.every(b => b.innerText.includes("해당 폴더에 해당 더미데이터가 없습니다") && !b.innerText.includes("더미 없음"))`,
+      "더미 없음은 설명으로만 안내하고 검색어는 유지",
+    );
+    for (const text of ["해당 폴더", "  demo.timing  ", "DETAILAPI", "Alpha response", "프로젝트 서버에서 응답", "연결 실패", "테스트 응답", "요청에서 트랜 ID", "200"]) {
       await search(text, historySearch);
       const keyword = JSON.stringify(text.trim().toLowerCase());
       await waitFor(
@@ -967,6 +1088,31 @@ async function verify(contents, profile) {
     await search("beta description", historySearch);
     await waitFor(`${historyButtons}.length > 0 && ${historyButtons}.every(b => b.innerText.includes('Beta description'))`, "설명으로 원본 요청 검색");
     console.log("최근 요청 검색, 확대, 결과 없음, 초기화와 Esc 검증 통과");
+    const dragTran = async (tran) => {
+      await search(tran, historySearch);
+      await waitFor(`${historyButtons}.some(b => b.querySelector("p")?.textContent === "${tran}")`, "드래그할 트랜 찾기");
+      const { x, y, end } = await js(`(() => {
+        const node = ${historyButtons}.find(b => b.querySelector("p").textContent === "${tran}").querySelector("p");
+        node.scrollIntoView({block:"center"});
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        const rect = range.getBoundingClientRect();
+        return { x: Math.ceil(rect.left), y: Math.round(rect.top + rect.height / 2), end: Math.ceil(rect.right) + 2 };
+      })()`);
+      contents.focus();
+      contents.sendInputEvent({ type: "mouseDown", x, y, button: "left", clickCount: 1 });
+      for (const at of [x + 6, end]) {
+        contents.sendInputEvent({ type: "mouseMove", x: at, y, button: "left", modifiers: ["leftButtonDown"] });
+      }
+      contents.sendInputEvent({ type: "mouseUp", x: end, y, button: "left", clickCount: 1 });
+      await waitFor(`${popup} && getSelection().toString().trim() === "${tran}"`, "트랜 드래그 후 팝업과 선택 유지 " + tran);
+      await js("getSelection().removeAllRanges()");
+    };
+    await dragTran("DEMO.BODYONLY");
+    await dragTran("DEMO.DETAIL");
+    await search("beta description", historySearch);
+    await waitFor(`${historyButtons}.some(b => b.innerText.includes("Beta response"))`, "드래그 후 일반 클릭 준비");
+    console.log("최근 요청의 성공·실패 트랜 드래그 선택과 기본 응답 누락 안내 검증 통과");
     const clickHistory = (label) => click(`${historyButtons}.find(b => !b.disabled && b.innerText.includes(${JSON.stringify(label)}))`, `기록 선택 · ${label}`);
     const reopenHistory = async () => {
       await waitFor(`!${popup}`, "이동 후 히스토리 자동 닫기");
@@ -1068,6 +1214,34 @@ async function verify(contents, profile) {
     await clickButton("나가기");
     await waitForResponseList("beta", "beta-detail");
     await reopenHistory();
+    await clickHistory("Imported option");
+    await waitForResponseList("beta", "beta-condition");
+    await waitFor("document.querySelector('#app-main').innerText.includes('요청 본문 · mode=show')", "가져온 조건의 출처");
+    await waitFor("document.querySelector('#app-main').innerText.includes('?mode=manual')", "직접 등록한 쿼리 조건");
+    const autoSelection = `document.querySelector('#app-main [role=status] .typo-heading-2')?.textContent === '자동 선택'`;
+    const checkedResponse = `document.querySelector('input[name="api-detail-response"]:checked')`;
+    await waitFor(`${autoSelection} && !${checkedResponse}`, "자동 선택일 때 첫 행을 체크하지 않음");
+    await clickSelector('input[name="api-detail-response"][value="saved-import"]');
+    await clickButton("응답으로 사용");
+    await waitFor(`!!(${button("선택 해제")})`, "수동 지정 후 해제 버튼 표시");
+    assert.equal((await call("getAppProxyConfig")).mockResponseValuesByApi.beta["beta-condition"], "saved-import");
+    await search("Manual option", responseFilter);
+    await waitFor(`!${checkedResponse} && !!(${button("선택 해제")})`, "검색으로 가려진 응답도 해제 가능");
+    await clickButton("선택 해제");
+    await waitFor(autoSelection, "해제 후 자동 선택 표시");
+    await search("", responseFilter);
+    await waitFor(`document.querySelectorAll('input[name="api-detail-response"]').length === 3 && !${checkedResponse}`, "해제 후 체크 없음");
+    const restored = (await call("getAppProxyConfig")).mockResponseValuesByApi.beta;
+    assert.equal(restored["beta-condition"], null);
+    assert.equal(restored["beta-detail"], "detail-test", "다른 API의 수동 선택 유지");
+    await openResponseEditor("Imported option");
+    await waitFor(`${editor} && document.querySelector('#app-main').innerText.includes("요청 본문 조건")`, "본문 조건 편집");
+    await clickButton("취소");
+    await waitForResponseList("beta", "beta-condition");
+    await waitFor(`${autoSelection} && !${checkedResponse}`, "상세 재진입 시에도 자동 선택 유지");
+    await openResponseEditor("Manual option");
+    await waitFor(`${editor} && document.querySelector('#app-main').innerText.includes("쿼리 조건")`, "쿼리 조건 편집");
+    await reopenHistory();
     await clickHistory("Beta response");
     await waitForResponseList("beta", betaId);
     await openResponseEditor("Beta response");
@@ -1147,7 +1321,7 @@ async function verify(contents, profile) {
     const range = document.createRange();
     range.selectNodeContents(title);
     const start = range.getBoundingClientRect().left;
-    return Array.from(${choicesInFolder}.querySelectorAll("button")).every((row) => {
+    return Array.from(${choicesInFolder}.querySelectorAll("button[title]")).every((row) => {
       range.selectNodeContents(row);
       return Math.abs(range.getBoundingClientRect().left - start) < 1;
     });
@@ -1164,6 +1338,85 @@ async function verify(contents, profile) {
   await click(`${tabBar}.querySelector('[aria-current="page"]').nextElementSibling`, "마지막 탭 닫기");
   await waitFor(`!${tabBar} && !!document.querySelector('a[title="detailApi"]')`, "마지막 탭을 닫으면 해당 폴더 목록으로 복귀");
   console.log("홈 트랜 검색, 단일·복수 결과 상세 이동과 마지막 탭 닫기 검증 통과");
+
+  await navigate("/");
+  await clickButton("API 직접 등록");
+  const folders = `${dialog}?.querySelector('[role="combobox"][aria-label="저장할 더미 폴더"]')`;
+  await waitFor(`${folders}?.innerText.includes("더미 폴더를 선택")`, "홈에서 저장할 폴더 선택");
+  assert.ok(await js(`(${button("등록")}).disabled`), "폴더 선택 전 등록 방지");
+  await click(folders, "폴더 선택 열기");
+  const folderSearch = `${folders}?.querySelector('input[type="search"]')`;
+  const folderResults = `${folders}.querySelectorAll('[role="option"]')`;
+  await waitFor(`${folderSearch} && document.activeElement === ${folderSearch}`, "드롭다운 열 때 폴더 검색에 포커스");
+  await search("없는-더미-폴더", folderSearch);
+  await waitFor(`${folders}.innerText.includes("검색과 일치하는 폴더가 없습니다") && !${folderResults}.length`, "폴더 검색 결과 없음");
+  await search("ALpHA", folderSearch);
+  await waitFor(`${folderResults}.length === 1 && ${folderResults}[0].innerText.includes("Alpha")`, "폴더 이름 필터");
+  await key("ArrowDown");
+  await key("Enter");
+  await waitFor(`!${folderSearch} && ${folders}.innerText.includes("Alpha")`, "키보드로 검색한 폴더 선택");
+  await click(folders, "폴더 재선택");
+  await waitFor(`${folderSearch}?.value === "" && ${folderResults}.length >= 2`, "다시 열면 검색 초기화");
+  await key("Escape");
+  await waitFor(`!${folderSearch} && ${folders}.innerText.includes("Alpha")`, "Esc로 선택 유지");
+  await click(folders, "다른 폴더 검색");
+  await waitFor(`!!${folderSearch}`, "검색 필드 표시");
+  await search(" beTa ", folderSearch);
+  await waitFor(`${folderResults}.length === 1 && ${folderResults}[0].innerText.includes("Beta")`, "Beta 폴더 검색");
+  await click(`${folderResults}[0]`, "Beta 폴더 지정");
+  await waitFor(`!${folderSearch} && ${folders}.innerText.includes("Beta")`, "마우스로 폴더 지정");
+  const methodField = `${dialog}.querySelector('[role="combobox"][aria-label="HTTP 메서드"]')`;
+  const apiInput = `${dialog}.querySelector('input')`;
+  await js(`${apiInput}.focus()`);
+  await waitFor(`document.activeElement === ${apiInput} && getComputedStyle(${apiInput}.parentElement).outlineWidth === "2px"`, "입력 포커스");
+  const outline = await js(`getComputedStyle(${apiInput}.parentElement).outlineColor`);
+  await click(methodField, "HTTP 메서드 열기");
+  await waitFor(
+    `getComputedStyle(${methodField}.firstElementChild).outlineColor === ${JSON.stringify(outline)} && getComputedStyle(${methodField}.firstElementChild).outlineWidth === "2px"`,
+    "입력과 드롭다운 포커스 색과 두께 일치",
+  );
+  await click(`Array.from(${methodField}.querySelectorAll('[role="option"]')).find(el => el.innerText === "POST")`, "HTTP 메서드 선택");
+  await waitFor(`${methodField}.innerText === "POST"`, "기존 드롭다운 선택 유지");
+  await search("findMissingPlan", `${dialog}.querySelectorAll("input")[0]`);
+  await search("DEMO.ABSENT", `${dialog}.querySelectorAll("input")[1]`);
+  await setEditorText("계획 조회");
+  await clickButton("등록");
+  await waitFor('location.hash.includes("findMissingPlan") && location.hash.includes("projectId=beta")', "선택한 폴더의 API 상세로 이동");
+  assert.ok((await call("listApis", "beta")).some((item) => item.tran === "DEMO.ABSENT" && item.name === "findMissingPlan"));
+  assert.ok(!(await call("listApis", "alpha")).some((item) => item.tran === "DEMO.ABSENT"));
+  await clickSelector('button[aria-label="최근 요청 패널 열기"]');
+  const drawer = 'document.getElementById("recent-requests-drawer")';
+  await waitFor(`!!${drawer}?.querySelector("input")`, "히스토리 검색 열기");
+  await search("FINDMISSINGPLAN", `${drawer}.querySelector("input")`);
+  await waitFor(
+    `${drawer}.innerText.includes("DEMO.ABSENT") && ${drawer}.innerText.includes("해당 폴더에 해당 더미데이터가 없습니다") && ${drawer}.querySelector("section button")?.disabled`,
+    "응답이 없던 기록에서도 나중에 등록한 API 이름 검색",
+  );
+  await clickSelector('button[aria-label="최근 요청 패널 닫기"]');
+  console.log("홈에서 폴더 선택, API 등록과 더미가 없던 요청의 API 이름 검색 검증 통과");
+
+  await navigate("/");
+  await waitFor(`!!${homeSearch}`, "홈으로 복귀");
+  await search("", homeSearch);
+  await clickSelector('button[aria-label="Beta 트랜 목록 펼치기"]');
+  await clickSelector('button[aria-label="Beta DEMO.ABSENT 트랜 삭제"]');
+  await waitFor(`${dialog}?.innerText.includes("DEMO.ABSENT") && ${dialog}.innerText.includes("원본 JSON")`, "트랜과 원본 보존 확인");
+  await clickButton("취소");
+  assert.ok((await call("listApis", "beta")).some((item) => item.tran === "DEMO.ABSENT"));
+  await search("DEMO.ABSENT", homeSearch);
+  await waitFor(`${betaFolder}?.innerText.includes("트랜 삭제") && !${betaFolder}.querySelector('[aria-label="더미 폴더 삭제"]')`, "단일 검색 결과의 트랜 삭제 버튼");
+  await clickSelector('button[aria-label="Beta DEMO.ABSENT 트랜 삭제"]');
+  await clickButton("삭제");
+  await waitFor(`!${dialog} && !${betaFolder} && ${homeSearch}.value === "DEMO.ABSENT"`, "삭제 후 검색어 유지 및 목록 갱신");
+  assert.ok(!(await call("listApis", "beta")).some((item) => item.tran === "DEMO.ABSENT"));
+  await search("DEMO.", homeSearch);
+  await click(betaFolder, "여러 트랜 펼치기");
+  await clickSelector('button[aria-label="Beta DEMO.SHARED2 트랜 삭제"]');
+  await clickButton("삭제");
+  await waitFor(`!${dialog} && !document.querySelector('button[aria-label="Beta DEMO.SHARED2 트랜 삭제"]')`, "복수 트랜 목록에서 하나만 삭제");
+  assert.ok((await call("listApis", "beta")).some((item) => item.tran === tranId));
+  assert.ok(!(await call("listApis", "beta")).some((item) => item.tran === "DEMO.SHARED2"));
+  console.log("홈 트랜 목록 펼치기 및 삭제 취소, 검색 결과 한 건·여러 건의 트랜 삭제 검증 통과");
 
   const stale = { projectId: "beta", apiId: "deleted-api" };
   assert.equal((await call("upsertApiResponse", "beta", "sharedApi", { ...betaRows[0], label: "wrong" }, stale)).error, "api-target-changed");
@@ -1185,6 +1438,8 @@ async function verify(contents, profile) {
 }
 
 async function seedProfile(profile) {
+  await mkdir(profile, { recursive: true });
+  await writeFile(join(profile, "interfaces.js"), "const interfaces = { missingByName: { tranId: 'DEMO.UNKNOWN', desc: 'Empty' } };");
   await seedFolder(profile, "alpha", "Alpha", [{ id: "solo-id", name: "soloApi", tran: "DEMO.SOLO" }]);
   await seedFolder(profile, "beta", "Beta", [
     { id: "beta-json", name: "json", tran: "DEMO.JSON" },
@@ -1197,6 +1452,7 @@ async function seedProfile(profile) {
     JSON.stringify({
       version: 1,
       requests: [
+        { id: "expired", timestamp: new Date(Date.now() - 8 * 86400000).toISOString(), method: "POST", path: "/api", result: "mock", statusCode: 200, durationMs: 1 },
         ...["import", "user"].map((suffix) => ({
           id: "previous-" + suffix, timestamp: new Date().toISOString(), method: "POST", path: "/api",
           result: "mock", statusCode: 200, durationMs: 1, tranId: "DEMO.CONDITION", apiName: "conditionApi",
@@ -1228,6 +1484,102 @@ async function seedProfile(profile) {
   );
 }
 
+async function verifyHistoryLimit(contents, port) {
+  const js = (code) => contents.executeJavaScript(code);
+  const call = (method, ...args) => js(`window.api.projects[${JSON.stringify(method)}](...${JSON.stringify(args)})`);
+  const waitFor = async (code, label) => {
+    for (let i = 0; i < 120; i++) {
+      if (await js(`Boolean(${code})`)) return;
+      await delay(50);
+    }
+    assert.fail(label);
+  };
+  const request = async (tran, state = "First") => {
+    const response = await fetch(`http://127.0.0.1:${port}/vd/data/${tran}.do`, { headers: { referer: `http://127.0.0.1:${port}/?state=${state}` } });
+    await response.text();
+    assert.equal(response.status, tran === "DEMO.SOLO" ? 200 : 404);
+  };
+  await call("clearRecentProxyRequests");
+  await request("DEMO.EVICTED");
+  await request("DEMO.OLDEST");
+  // 가장 오래된 두 기록 뒤에 동시 응답을 포함해 1,001건까지 채운다.
+  for (let start = 2; start < 1000; start += 20) {
+    const state = start >= 942 ? "Third" : start >= 842 ? "Second" : "First";
+    await Promise.all(Array.from({ length: Math.min(20, 1000 - start) }, () => request("DEMO.SOLO", state)));
+  }
+  const first = await call("getRecentProxyRequests");
+  assert.equal(first.length, 1000);
+  assert.equal(first.at(-1).tranId, "DEMO.EVICTED");
+  await request("DEMO.LATEST", "Third");
+  const history = await call("getRecentProxyRequests");
+  assert.equal(new Set(history.map((row) => row.id)).size, 1000);
+  assert.equal(history.at(-1).tranId, "DEMO.OLDEST");
+  assert.equal(history[0].tranId, "DEMO.LATEST");
+  const updates = await call("getRequestHistoryUpdates", first[0].id);
+  assert.equal(updates.total, 1000);
+  assert.deepEqual(
+    updates.requests.map((row) => row.id),
+    [history[0].id],
+  );
+  assert.equal((await call("getRequestHistoryUpdates", first.at(-1).id)).requests.length, 1000);
+
+  const popup = 'document.getElementById("recent-requests-drawer")';
+  const list = `${popup}.querySelector("header").nextElementSibling`;
+  const cards = `${popup}?.querySelectorAll("section button")`;
+  const open = `document.querySelector('button[aria-label="최근 요청 패널 열기"]')`;
+  await waitFor(open, "최근 요청 열기");
+  await js(`${open}.click()`);
+  await waitFor(`${cards}.length === 100 && ${cards}[99].innerText.includes("DEMO.LATEST") && ${list}.scrollTop > 0`, "최신 100건부터 표시");
+  const headers = `${list}.querySelectorAll('[role="separator"]')`;
+  const inView = (index) => `(${headers}[${index}].getBoundingClientRect().top >= ${list}.getBoundingClientRect().top &&
+    ${headers}[${index}].getBoundingClientRect().bottom <= ${list}.getBoundingClientRect().bottom)`;
+  assert.equal(new Set(history.slice(0, 100).map((row) => row.pageGroup)).size, 2, "마지막 100건에 두 화면이 포함됨");
+  await waitFor(`${headers}.length === 1 && !${inView(0)}`, "화면 전환 구분선은 상단에 고정되지 않음");
+  const showBoundary = (index) => js(`${list}.scrollTop += ${headers}[${index}].getBoundingClientRect().top - ${list}.getBoundingClientRect().top - 72`);
+  await showBoundary(0);
+  await waitFor(`${inView(0)} && getComputedStyle(${headers}[0]).position === "static"`, "빠르게 위로 이동하면 전환 지점에만 구분선 표시");
+  await js(`${list}.scrollTop = ${list}.scrollHeight`);
+  await waitFor(`!${inView(0)} && ${headers}[0].getBoundingClientRect().bottom < ${list}.getBoundingClientRect().top`, "아래로 지나가면 구분선도 함께 스크롤됨");
+  await js(`${list}.scrollTop = 0`);
+  await waitFor(`${cards}.length === 200 && ${list}.scrollTop > 0`, "이전 100건 불러오기");
+  assert.ok(await js(`Math.abs(${cards}[100].getBoundingClientRect().top - ${list}.getBoundingClientRect().top) < 100`), "기존 첫 카드 위치 유지");
+  await waitFor(`${headers}.length === 2`, "이전 100건 로딩 후 각 화면 전환마다 구분선 하나만 노출");
+  await showBoundary(0);
+  await waitFor(`${inView(0)} && !${inView(1)}`, "이전 구간으로 이동");
+  await showBoundary(1);
+  await waitFor(`!${inView(0)} && ${inView(1)}`, "다음 구간으로 이동");
+  console.log("빠른 스크롤과 추가 로딩 시 화면 전환 구분선 위치 검증 통과");
+  const search = async (value) =>
+    js(`(() => {
+    const input = ${popup}.querySelector("input");
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, ${JSON.stringify(value)});
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  })()`);
+  await search("DEMO.OLDEST");
+  await waitFor(`${cards}.length === 1 && ${cards}[0].innerText.includes("DEMO.OLDEST")`, "화면 밖 가장 오래된 기록 검색");
+  await search("DEMO.SOLO");
+  await waitFor(`${cards}.length === 100 && ${popup}.innerText.includes("검색 결과 998건")`, "전체 검색 건수와 표시 건수 분리");
+  await search("");
+  await waitFor(`${cards}.length === 100 && ${cards}[99].innerText.includes("DEMO.LATEST")`, "검색 초기화");
+  await request("DEMO.BEFOREQUIT");
+  console.log("실제 API 1,001건 보관 상한, 증분 조회, 스크롤 위치와 전체 검색 검증 통과");
+}
+
+async function verifyHistoryAfterQuit(contents, profile) {
+  const read = async () => JSON.parse(await fs.readFile(join(profile, "recent-proxy-requests.json"), "utf8")).requests;
+  const disk = await read();
+  assert.equal(disk.length, 1000);
+  assert.equal(disk[0].tranId, "DEMO.BEFOREQUIT");
+  const restored = await contents.executeJavaScript("window.api.projects.getRecentProxyRequests()");
+  assert.deepEqual(
+    restored.map((entry) => entry.id),
+    disk.map((entry) => entry.id),
+  );
+  await contents.executeJavaScript("window.api.projects.clearRecentProxyRequests()");
+  assert.deepEqual(await read(), []);
+  console.log("종료 직전 요청 저장과 재실행 시 1,000건 복원 및 기록 지우기 검증 통과");
+}
+
 async function verifyReopened(contents) {
   const call = (method, ...args) => contents.executeJavaScript(`window.api.projects[${JSON.stringify(method)}](...${JSON.stringify(args)})`);
   const history = await call("getRecentProxyRequests");
@@ -1236,6 +1588,10 @@ async function verifyReopened(contents) {
   assert.ok(history.some((row) => row.method === "GET" && row.path === "/vd/data/DEMO.SOLO.do" && row.tranId === "DEMO.SOLO"));
   assert.ok(!JSON.stringify(history).includes("not-in-history"));
   assert.ok(history.some((row) => row.mockFailure === "missing-key"));
+  assert.ok(
+    history.some((row) => row.tranId === tranId && row.folderPath === "Beta" && row.apiSource?.projectId === "beta"),
+    "재실행 후 응답 폴더 유지",
+  );
   const config = await call("getAppProxyConfig");
   assert.equal(config.mockTranFolderSelections[tranId], "alpha");
   assert.equal(config.mockTranFolderSelections["DEMO.DETAIL"], "beta");
@@ -1253,6 +1609,8 @@ async function verifyReopened(contents) {
     assert.ok((await call("setAppProxyConfig", { proxyServer: { port: newPort }, mockProfile: "generic-json" })).ok);
     assert.deepEqual(await (await fetch(`http://127.0.0.1:${newPort}/mock/detailApi`)).json(), { owner: "Detail test" });
     await assert.rejects(fetch(`http://127.0.0.1:${port}/mock/detailApi`));
+    assert.ok((await call("setAppProxyConfig", { mockProfile: "legacy-tran-envelope" })).ok);
+    await verifyHistoryLimit(contents, newPort);
   } finally {
     await call("setAppProxyConfig", { proxyServer: { enabled: false } });
   }
@@ -1265,7 +1623,8 @@ if (process.versions.electron) {
   assert.ok(directory && basename(directory).startsWith(prefix));
   const profile = join(directory, "DummyBridge");
   const reopen = process.argv.includes("--reopen");
-  if (!reopen) await seedProfile(profile);
+  const historyReopen = process.argv.includes("--history-reopen");
+  if (!reopen && !historyReopen) await seedProfile(profile);
   app.setPath("appData", directory);
   app.setPath("userData", profile);
   app.setPath("sessionData", profile);
@@ -1273,9 +1632,11 @@ if (process.versions.electron) {
     contents.once("did-finish-load", async () => {
       if (!contents.getURL().startsWith("file:")) return;
       try {
-        if (reopen) await verifyReopened(contents);
+        if (historyReopen) await verifyHistoryAfterQuit(contents, profile);
+        else if (reopen) await verifyReopened(contents);
         else await verify(contents, profile);
-        app.exit(0);
+        if (reopen) app.quit();
+        else app.exit(0);
       } catch (error) {
         console.error(error);
         app.exit(1);
@@ -1290,7 +1651,7 @@ if (process.versions.electron) {
     const env = { ...process.env, DUMMYBRIDGE_TEST_NODE: process.execPath };
     delete env.ELECTRON_RENDERER_URL;
     delete env.ELECTRON_RUN_AS_NODE;
-    for (const flags of [[], ["--reopen"]]) {
+    for (const flags of [[], ["--reopen"], ["--history-reopen"]]) {
       const run = spawnSync(electron, [fileURLToPath(import.meta.url), directory, ...flags], { env, stdio: "inherit", timeout: 75000 });
       if (run.error) throw run.error;
       if (run.status !== 0) {

@@ -1,15 +1,16 @@
 import type { ReactNode } from "react";
 
-import type { DropDownCategoryType, DropDownSizeType, IDropDownProps } from "@/components/common/DropDown";
+import type { DropDownCategoryType, DropDownSizeType } from "@/components/common/DropDown";
 
 export interface IDropDownOptionProps {
-  props: IDropDownProps;
+  size: DropDownSizeType;
+  label: string;
   children: ReactNode;
   category: DropDownCategoryType;
-  dropDownOpen: boolean;
+  id: string;
 }
 
-export function DropDownOption({ props, children, category, dropDownOpen }: IDropDownOptionProps) {
+export function DropDownOption({ id, size, label, children, category }: IDropDownOptionProps): React.JSX.Element {
   const dropDownDefaultSize: Record<DropDownSizeType, string> = {
     large: "top-10 max-h-[264px] [&>div]:h-10",
     medium: "top-[40px] max-h-[220px] [&>div]:h-[40px]",
@@ -23,17 +24,16 @@ export function DropDownOption({ props, children, category, dropDownOpen }: IDro
   };
 
   const dropDownOptionCategory: Record<DropDownCategoryType, string> = {
-    default: dropDownDefaultSize[props.size],
-    fluid: dropDownFluidSize[props.size],
+    default: dropDownDefaultSize[size],
+    fluid: dropDownFluidSize[size],
   };
 
   return (
     <div
-      className={`
-        ${dropDownOptionCategory[category]} 
-        ${!dropDownOpen && "hidden"} 
-        absolute z-50 mt-2 w-full overflow-y-auto rounded-3 border-1 border-neutral-100 bg-background-white drop-shadow-[4px_4px_20px_rgba(40,42,50,0.08)]
-      `}
+      id={id}
+      role="listbox"
+      aria-label={label}
+      className={`${dropDownOptionCategory[category]} rounded-4 border-border-enabled bg-background-white absolute z-50 mt-2 w-full overflow-y-auto overscroll-contain border shadow-lg`}
     >
       {children}
     </div>

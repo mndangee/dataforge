@@ -2,7 +2,7 @@
 
 // React
 import Btn from "@/components/common/Btn";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 
 // Assets
 import EditIcon from "@/assets/svg/EditIcon";
@@ -13,26 +13,23 @@ import ExpandArrowIcon from "@/assets/svg/ExpandArrowIcon";
 import ResponseEditButton from "@/components/api/ResponseEditButton";
 import MethodTag from "@/components/common/MethodTag";
 import DropDown from "@/components/common/DropDown";
-import { ConfirmModal, NoticeModal } from "@/components/common/modals";
+import { DeleteApiModal, NoticeModal } from "@/components/common/modals";
 import Table from "@/components/shared/Table";
 
 // Libs
 import { getApiDetailHref, getApiEditorHref } from "@/libs/projects/api-route";
-import { setStoredActiveApiResponse } from "@/libs/datadummy/api";
 import { navigateApp } from "@/libs/app-navigation";
 import {
-  deleteProjectApiEndpoint,
-  formatAddApiUserError,
   formatApiEndpointTableDate,
   getSavedApiResponsesForProjectApi,
-  persistMockActiveApiResponse,
   PROJECT_API_RESPONSES_CHANGED_EVENT,
   sortApiEndpointsByCreatedAt,
   sortApiEndpointsByModifiedAt,
 } from "@/libs/projects/store";
 import type { SavedApiResponseRow } from "@/libs/projects/store";
+import { compareResponseConditions, responseConditionSignature } from "@/libs/projects/response-condition";
 import { activeResponseForDisplay } from "@/libs/projects/mock-selection";
-import { useMockSelectionConfig } from "@/libs/projects/use-mock-selection";
+import { useMockResponseSelection } from "@/libs/projects/use-mock-selection";
 
 // Types
 import type { ApiEndpoint } from "@/types";
@@ -209,8 +206,6 @@ function buildHeader(params: {
 
 export default function ApiEndpointsTable({ endpoints, project, onListChange, onEdit }: ApiEndpointsTableProps): React.JSX.Element {
   const [deleteTarget, setDeleteTarget] = useState<ApiEndpoint | null>(null);
-  const [deleteErrorOpen, setDeleteErrorOpen] = useState(false);
-  const [deleteErrorMessage, setDeleteErrorMessage] = useState("");
   const [sortField, setSortField] = useState<"created" | "modified">("created");
   const [createdSort, setCreatedSort] = useState<"asc" | "desc">("asc");
   const [modifiedSort, setModifiedSort] = useState<"asc" | "desc">("desc");
@@ -218,9 +213,6 @@ export default function ApiEndpointsTable({ endpoints, project, onListChange, on
   const [noticeMessage, setNoticeMessage] = useState("");
   const [responsesTick, setResponsesTick] = useState(0);
   const [expandedApiId, setExpandedApiId] = useState<string | null>(null);
-  const config = useMockSelectionConfig();
-  const [applyingResponseValue, setApplyingResponseValue] = useState<string | null>(null);
-  const responseApplyInFlightRef = useRef(false);
 
   const sortedEndpoints = useMemo(() => {
     if (sortField === "created") return sortApiEndpointsByCreatedAt(endpoints, createdSort);
@@ -246,6 +238,8 @@ export default function ApiEndpointsTable({ endpoints, project, onListChange, on
     setNoticeOpen(true);
   }, []);
 
+  const { config, saving, updateSelection } = useMockResponseSelection(showNotice);
+
   const header = useMemo(
     () =>
       buildHeader({
@@ -265,19 +259,19 @@ export default function ApiEndpointsTable({ endpoints, project, onListChange, on
   const renderExpandedResponses = (endpoint: ApiEndpoint): React.JSX.Element | null => {
     if (expandedApiId !== endpoint.id) return null;
     const responses = getSavedApiResponsesForProjectApi(project.id, endpoint.name);
-    const activeValue = activeResponseForDisplay(config, { project, endpoint });
-    const conditionMeta = responses.map((response, index) => {
-      const entries = Object.entries(response.queryParams ?? {}).sort(([a], [b]) => a.localeCompare(b));
+    const api = { project, endpoint };
+    const activeValue = activeResponseForDisplay(config, api);
+    const activeResponse = responses.find((response) => response.value === activeValue);
+    const conditionMeta = responses.map((response) => {
       return {
         response,
-        index,
-        conditionCount: entries.length,
-        signature: entries.map(([key, value]) => `${key}=${value}`).join("&"),
+        conditionCount: Object.keys(response.queryParams ?? {}).length,
+        signature: responseConditionSignature(response) ?? "",
       };
     });
     const rankedConditions = conditionMeta
       .filter((item) => item.conditionCount > 0)
-      .sort((a, b) => b.conditionCount - a.conditionCount || a.index - b.index);
+      .sort((a, b) => compareResponseConditions(a.response, b.response));
     const priorityByValue = new Map(rankedConditions.map((item, index) => [item.response.value, index + 1]));
     const duplicateConditionCounts = rankedConditions.reduce((counts, item) => {
       counts.set(item.signature, (counts.get(item.signature) ?? 0) + 1);
@@ -287,19 +281,23 @@ export default function ApiEndpointsTable({ endpoints, project, onListChange, on
       <div className="bg-gray-50 px-6 py-4 pl-[68px]">
         <div className="mb-3 flex items-center justify-between gap-3">
           <div>
-            <p className="typo-body-2-normal text-label-normal font-semibold">{endpoint.tran || endpoint.name} 응답 {responses.length}개</p>
-            {rankedConditions.length > 0 ? <p className="typo-caption-1 text-label-assistant mt-1">쿼리 조건이 많은 응답부터 자동으로 선택됩니다.</p> : null}
+            <p className="typo-body-2-normal text-label-normal font-semibold">
+              {endpoint.tran || endpoint.name} 응답 {responses.length}개
+            </p>
+            {config && responses.length > 0 && (
+              <p className="typo-caption-1 text-label-assistant mt-1">
+                {activeResponse ? "선택을 해제할 때까지 지정한 응답을 사용합니다." : "자동 선택 · 요청 본문, URL 쿼리, 기본 응답 순으로 확인합니다."}
+              </p>
+            )}
           </div>
           <Btn appearance="text" className="typo-caption-1 text-label-primary hover:underline" onClick={() => navigateApp(getApiDetailHref(project.id, endpoint))}>
             API 상세 보기
           </Btn>
         </div>
         <div className="space-y-2">
-          {responses.map((response) => {
+          {conditionMeta.map(({ response, conditionCount, signature }) => {
             const isActive = activeValue === response.value;
             const queryText = Object.entries(response.queryParams ?? {}).map(([key, value]) => `${key}=${value}`).join(" · ");
-            const conditionCount = Object.keys(response.queryParams ?? {}).length;
-            const signature = Object.entries(response.queryParams ?? {}).sort(([a], [b]) => a.localeCompare(b)).map(([key, value]) => `${key}=${value}`).join("&");
             const isDuplicateCondition = conditionCount > 0 && (duplicateConditionCounts.get(signature) ?? 0) > 1;
             const conditionPriority = priorityByValue.get(response.value);
             return (
@@ -320,37 +318,22 @@ export default function ApiEndpointsTable({ endpoints, project, onListChange, on
                   {response.description ? <p className="typo-caption-1 text-label-assistant mt-0.5">{response.description}</p> : null}
                   {queryText ? (
                     <p className="typo-caption-1 mt-1 text-violet-700">
-                      조건: {queryText} · 조건 {conditionCount}개 · 우선순위 {conditionPriority}
+                      {response.folderCondition ? "요청 본문" : "URL 쿼리"} · {queryText} · 조건 {conditionCount}개 · 자동 선택 순위 {conditionPriority}
                     </p>
                   ) : null}
                   {isDuplicateCondition ? <p className="typo-caption-1 mt-1 font-medium text-amber-700">동일한 조건이 있습니다. 목록에서 위 응답이 우선됩니다.</p> : null}
                 </div>
-                {isActive ? <span className="typo-caption-1 font-semibold text-emerald-700">사용 중</span> : (
-                  <Btn
-                    category="primary" variant size="small" width="auto"
-                    disabled={applyingResponseValue === response.value}
-                    onClick={() => {
-                      void (async () => {
-                        if (responseApplyInFlightRef.current) return;
-                        responseApplyInFlightRef.current = true;
-                        setApplyingResponseValue(response.value);
-                        try {
-                          const applied = await persistMockActiveApiResponse({ project, endpoint }, response.value);
-                          if (!applied.ok) {
-                            showNotice(`응답을 적용하지 못했습니다. (${applied.error})`);
-                            return;
-                          }
-                          setStoredActiveApiResponse({ project, endpoint }, response.value);
-                        } finally {
-                          responseApplyInFlightRef.current = false;
-                          setApplyingResponseValue(null);
-                        }
-                      })();
-                    }}
-                  >
-                    {applyingResponseValue === response.value ? "적용 중" : "응답으로 사용"}
-                  </Btn>
-                )}
+                {isActive && <span className="typo-caption-1 font-semibold text-emerald-700">사용 중</span>}
+                <Btn
+                  category={isActive ? "secondary" : "primary"}
+                  variant
+                  size="small"
+                  width="auto"
+                  disabled={!config || saving}
+                  onClick={() => void updateSelection(api, response.value, isActive ? "clear" : "response")}
+                >
+                  {isActive ? "선택 해제" : "응답으로 사용"}
+                </Btn>
                 <ResponseEditButton
                   label={response.label}
                   onClick={() => navigateApp(getApiEditorHref(project.id, endpoint, response.editorType, response.value))}
@@ -365,28 +348,7 @@ export default function ApiEndpointsTable({ endpoints, project, onListChange, on
 
   return (
     <>
-      <ConfirmModal
-        isOpen={deleteTarget != null}
-        onClose={() => setDeleteTarget(null)}
-        title="API 삭제"
-        message="이 API를 삭제하면 데이터를 다시 복구할 수 없습니다. 삭제할까요?"
-        cancelLabel="취소"
-        confirmLabel="삭제"
-        onConfirm={async () => {
-          if (!deleteTarget) return;
-          const row = deleteTarget;
-          const res = await deleteProjectApiEndpoint(project.id, row.id);
-          if (!res.ok) {
-            setDeleteTarget(null);
-            setDeleteErrorMessage(formatAddApiUserError(res.error));
-            setDeleteErrorOpen(true);
-            return;
-          }
-          setDeleteTarget(null);
-          onListChange?.();
-        }}
-      />
-      <NoticeModal isOpen={deleteErrorOpen} onClose={() => setDeleteErrorOpen(false)} message={deleteErrorMessage} />
+      <DeleteApiModal target={deleteTarget ? { project, endpoint: deleteTarget } : null} onClose={() => setDeleteTarget(null)} onDeleted={onListChange} />
       <NoticeModal isOpen={noticeOpen} onClose={() => setNoticeOpen(false)} message={noticeMessage} />
 
       <div className="w-full min-w-0">

@@ -21,25 +21,31 @@ export interface HeaderProps {
   title: string;
   /** 홈에서 더미 데이터 폴더 가져오기를 시작합니다. */
   onImportProject?: () => void;
+  onRegisterApi?: () => void;
   importBusy?: boolean;
   /** 서브 전용: 검색 입력 시 (선택) */
   onSearch?: (value: string) => void;
 }
 
-export default function Header({ className = "", variant = "sub", ...props }: HeaderProps) {
+export default function Header({ className = "", variant = "sub", ...props }: HeaderProps): React.JSX.Element {
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchValue, setSearchValue] = useState("");
 
-  const inner = (children: ReactNode) => <div className={`mx-auto flex w-full max-w-[1600px] items-center justify-between gap-4 px-6`}>{children}</div>;
+  const inner = (children: ReactNode): React.JSX.Element => <div className={`mx-auto flex w-full max-w-[1600px] items-center justify-between gap-4 px-6`}>{children}</div>;
 
   if (variant === "main") {
     return (
       <div className={`bg-background-white w-full min-w-0 py-7 ${className}`}>
         {inner(
           <>
-            <div className="typo-title-3 text-label-normal">{props.title}</div>
+            <div className="typo-title-3 text-label-normal shrink-0">{props.title}</div>
             {props.onImportProject != null && (
-              <div className="flex shrink-0 flex-wrap items-center justify-end gap-3">
+              <div className="flex min-w-0 flex-wrap items-center justify-end gap-3">
+                {props.onRegisterApi && (
+                  <Btn category="secondary" variant size="medium" width={MAIN_HEADER_ACTION_BTN_WIDTH} disabled={props.importBusy} onClick={props.onRegisterApi}>
+                    API 직접 등록
+                  </Btn>
+                )}
                 <Btn category="primary" size="medium" width={MAIN_HEADER_ACTION_BTN_WIDTH} disabled={props.importBusy} onClick={props.onImportProject}>
                   {props.importBusy ? "가져오는 중..." : "더미 데이터 가져오기"}
                 </Btn>

@@ -32,6 +32,19 @@ export function readFolderRequestBody(raw: string, contentType: string | undefin
   return {};
 }
 
+/** 화면 식별자는 구분선 판정에만 쓰고 히스토리에는 저장하지 않는다. */
+export function requestPageId(headers: IncomingHttpHeaders, body: Buffer): string | undefined {
+  const header = textValue(headers["x-page-id"]) ?? textValue(asRecord(headers.header)?.pageId);
+  if (header || !body.includes("pageId") || headers["content-type"]?.startsWith("multipart/")) return header;
+  const raw = body.toString().trimStart();
+  if (raw.startsWith("{")) {
+    const data = asRecord(raw);
+    return textValue(asRecord(data?.header)?.pageId) ?? textValue(asRecord(asRecord(data?.requestMessage)?.header)?.pageId);
+  }
+  const fields = new URLSearchParams(raw);
+  return textValue(asRecord(fields.get("header"))?.pageId) ?? textValue(asRecord(asRecord(fields.get("requestMessage"))?.header)?.pageId);
+}
+
 function tranIdIn(value: unknown): string | undefined {
   const pending = [value];
   while (pending.length) {

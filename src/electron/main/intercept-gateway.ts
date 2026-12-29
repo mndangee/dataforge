@@ -8,10 +8,10 @@ import { performance } from "node:perf_hooks";
 import { finished } from "node:stream";
 
 import { app } from "electron";
-import { readRequestKeys } from "./request-tran-id";
+import { readFolderRequestBody, readRequestKeys, requestPageId } from "./request-tran-id";
 import { notifyRequestHistoryChanged } from "./trusted-ipc";
 import { isApiIdentity, type ApiIdentity } from "../../libs/projects/api-identity";
-import { historyRequestPath, isMockFailure, type ProxyRequestRecord } from "../../types/proxy-request";
+import { historyFolderPath, historyRequestPath, isMockFailure, type ProxyRequestRecord, type RequestHistoryUpdates } from "../../types/proxy-request";
 
 import { applyUpstreamSpawnFromConfig, stopUpstreamSpawn } from "./upstream-spawn";
 import {
@@ -33,12 +33,15 @@ export const MOCK_API_SOURCE_HEADER = "x-dummybridge-api-source";
 const internalRequestMarker = randomUUID();
 const recentRequests: ProxyRequestRecord[] = [];
 const HISTORY_VERSION = 2;
-const RECENT_REQUEST_LIMIT = 100;
+const RECENT_REQUEST_LIMIT = 1_000;
 const RECENT_REQUEST_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 let requestSequence = 0;
-let currentPage: { key?: string; group: string } | undefined;
+type HistoryPage = { key?: string; pageId?: string; product?: string; group: string };
+let currentPage: HistoryPage | undefined;
 let historyFilePath: string | null = null;
 let historyWriteQueue: Promise<void> = Promise.resolve();
+let historyWriteTimer: ReturnType<typeof setTimeout> | undefined;
+let historyWritePending = false;
 
 function isProxyRequestRecord(value: unknown): value is ProxyRequestRecord {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
@@ -63,13 +66,30 @@ function pruneRecentRequests(requests: ProxyRequestRecord[], now = Date.now()): 
     .slice(0, RECENT_REQUEST_LIMIT);
 }
 
+// 새 요청은 완료 순으로 앞에 추가되므로 정렬은 파일 복원 시에만 필요하다.
+function trimHistory(now: number): void {
+  if (recentRequests.length > RECENT_REQUEST_LIMIT) recentRequests.length = RECENT_REQUEST_LIMIT;
+  const cutoff = now - RECENT_REQUEST_RETENTION_MS;
+  while (recentRequests.length && Date.parse(recentRequests[recentRequests.length - 1].timestamp) < cutoff) recentRequests.pop();
+}
+
+// 연속 호출은 한 번에 저장하되 요청이 계속 들어와도 저장이 무한정 미뤄지지 않게 한다.
 function queueRecentRequestHistoryWrite(): void {
-  if (!historyFilePath) return;
+  if (!historyFilePath || historyWriteTimer) return;
+  historyWriteTimer = setTimeout(writePendingHistory, 200);
+}
+
+function writePendingHistory(): void {
+  if (!historyWriteTimer || !historyFilePath) return;
+  clearTimeout(historyWriteTimer);
+  historyWriteTimer = undefined;
+  if (historyWritePending) return;
+  historyWritePending = true;
   const filePath = historyFilePath;
-  const snapshot = JSON.stringify({ version: HISTORY_VERSION, requests: recentRequests }, null, 2);
   historyWriteQueue = historyWriteQueue
-    .catch(() => undefined)
     .then(async () => {
+      historyWritePending = false;
+      const snapshot = JSON.stringify({ version: HISTORY_VERSION, requests: recentRequests });
       const temporaryPath = filePath + "." + randomUUID();
       try {
         await fs.writeFile(temporaryPath, snapshot, { flag: "wx", mode: 0o600 });
@@ -94,6 +114,7 @@ export async function initializeProxyRequestHistory(): Promise<void> {
       ...row,
       path: URL.parse(row.path, "http://localhost")?.pathname ?? "/",
       pageGroup: typeof row.pageGroup === "string" && /^[0-9a-f-]{36}$/i.test(row.pageGroup) ? row.pageGroup : undefined,
+      folderPath: typeof row.folderPath === "string" ? historyFolderPath({ name: row.folderPath }) : undefined,
       mockFailure: isMockFailure(row.mockFailure) ? row.mockFailure : undefined,
     }));
     // 초기 테스트 빌드에서 남긴 본문 필드는 다음 기록 저장 시 제외한다.
@@ -116,45 +137,55 @@ export async function initializeProxyRequestHistory(): Promise<void> {
 }
 
 export async function flushProxyRequestHistory(): Promise<void> {
+  writePendingHistory();
   await historyWriteQueue;
 }
 
 // 새로고침은 Referer가 바뀌지 않아도 브라우저가 최상위 문서를 다시 요청한다.
 // 이미지, iframe, 프리로드 및 fetch로 받은 HTML은 화면 전환으로 보지 않는다.
 function isDocumentNavigation(req: http.IncomingMessage): boolean {
-  if (req.method !== "GET" || req.headers["sec-fetch-dest"] !== "document") return false;
-  if (req.headers["sec-fetch-mode"] !== "navigate" || classifyRequest(req) !== "local") return false;
+  if (req.method !== "GET" || classifyRequest(req) !== "local") return false;
+  const dest = req.headers["sec-fetch-dest"];
+  const mode = req.headers["sec-fetch-mode"];
+  if (dest || mode) {
+    if (dest !== "document" || mode !== "navigate") return false;
+  } else if (!req.headers.accept?.startsWith("text/html") || req.headers["x-requested-with"]) {
+    // 일부 웹뷰에는 Sec-Fetch-* 헤더가 없다. 최상위 HTML 요청만 보완한다.
+    return false;
+  }
   return ![req.headers["sec-purpose"], req.headers.purpose].some((value) => /prefetch|prerender/i.test(String(value)));
 }
 
 // 화면을 식별할 수 없는 요청도 현재 문서에 묶는다. 주소와 쿼리 값은 저장하지 않는다.
-function getPageGroup(referer: string | undefined): string {
+function getPageGroup(referer: string | undefined): HistoryPage {
   const page = referer && URL.parse(referer);
   let key: string | undefined;
   if (page && ["http:", "https:"].includes(page.protocol)) {
     const path = page.pathname.replace(/\/index\.html?$/i, "/").replace(/\/$/, "");
-    key = JSON.stringify([page.origin, path, ...["state", "product", "pageId"].map((name) => page.searchParams.get(name) || "")]);
+    key = JSON.stringify([page.origin, path, ...["state", "product", "pageId", "screenId", "route", "view"].map((name) => page.searchParams.get(name) || "")]);
   }
   if (!currentPage || (key && currentPage.key && key !== currentPage.key)) {
     currentPage = { key, group: randomUUID() };
   } else if (key && !currentPage.key) {
     currentPage.key = key;
   }
-  return currentPage.group;
+  return currentPage;
 }
 
 type RequestOutcome = Omit<ProxyRequestRecord, "id" | "timestamp" | "pageGroup" | "method" | "path" | "durationMs" | "statusCode">;
 type SetRequestOutcome = (outcome: RequestOutcome) => void;
 
-function trackRequest(req: http.IncomingMessage, res: http.ServerResponse): SetRequestOutcome {
+type RequestTracker = { setOutcome: SetRequestOutcome; readPage?: (body: Buffer) => void };
+
+function trackRequest(req: http.IncomingMessage, res: http.ServerResponse): RequestTracker {
   const method = req.method ?? "GET";
   const path = historyRequestPath(method, req.url);
   if (!path) {
     if (isDocumentNavigation(req)) currentPage = undefined;
-    return () => undefined;
+    return { setOutcome: () => undefined };
   }
   const startedAt = performance.now();
-  const pageGroup = getPageGroup(req.headers.referer);
+  let page = getPageGroup(req.headers.referer);
   let outcome: RequestOutcome = { result: "error" };
 
   const stopTracking = finished(res, { readable: false }, (error) => {
@@ -164,7 +195,7 @@ function trackRequest(req: http.IncomingMessage, res: http.ServerResponse): SetR
     requestSequence += 1;
     recentRequests.unshift({
       ...outcome,
-      pageGroup,
+      pageGroup: page.group,
       id: `${timestamp.getTime()}-${requestSequence}`,
       timestamp: timestamp.toISOString(),
       method,
@@ -174,23 +205,52 @@ function trackRequest(req: http.IncomingMessage, res: http.ServerResponse): SetR
       durationMs,
       ...(error ? { result: "error", error: outcome.error ?? "응답을 모두 보내기 전에 연결이 끊겼습니다." } : {}),
     });
-    const pruned = pruneRecentRequests(recentRequests);
-    recentRequests.splice(0, recentRequests.length, ...pruned);
+    trimHistory(timestamp.getTime());
     queueRecentRequestHistoryWrite();
     notifyRequestHistoryChanged();
   });
-  return (next) => {
-    outcome = next;
+  return {
+    setOutcome(next) {
+      outcome = next;
+    },
+    readPage(body) {
+      // 본문 수신 중 새 문서가 열린 경우 이전 요청이 현재 화면을 덮어쓰지 않도록 한다.
+      if (page !== currentPage) return;
+      const pageId = requestPageId(req.headers, body);
+      // 페이지 주소와 화면 ID가 모두 비는 요청에서만 상품 전환을 보조 신호로 사용한다.
+      const division =
+        !pageId && !req.headers.referer && body.includes("__divisionName") ? readFolderRequestBody(body.toString(), req.headers["content-type"]).__divisionName : undefined;
+      const product = typeof division === "string" ? division.trim() : undefined;
+      if ((pageId && page.pageId && pageId !== page.pageId) || (product && page.product && product !== page.product)) {
+        page = { key: page.key, group: randomUUID() };
+        currentPage = page;
+      }
+      if (pageId) page.pageId = pageId;
+      if (product) page.product = product;
+    },
   };
 }
 
-export function trackDirectMockRequest(req: http.IncomingMessage, res: http.ServerResponse): SetRequestOutcome | undefined {
-  if (req.headers["x-dummybridge-internal"] === internalRequestMarker || !historyRequestPath(req.method, req.url)) return;
+export function trackDirectMockRequest(req: http.IncomingMessage, res: http.ServerResponse): RequestTracker | undefined {
+  if (!historyRequestPath(req.method, req.url)) return;
+  if (req.headers["x-dummybridge-internal"] === internalRequestMarker) {
+    // 내부 전달일 때만 게이트웨이에 경로를 넘긴다. 직접 호출한 클라이언트에는 노출하지 않는다.
+    return {
+      setOutcome({ folderPath }) {
+        if (folderPath) res.setHeader("X-DummyBridge-History-Folder", encodeURIComponent(folderPath));
+      },
+    };
+  }
   return trackRequest(req, res);
 }
 
-export function getRecentProxyRequests(): ProxyRequestRecord[] {
-  return recentRequests.slice(0, RECENT_REQUEST_LIMIT);
+export function getRequestHistoryUpdates(latestId?: string): RequestHistoryUpdates {
+  const before = recentRequests.length;
+  trimHistory(Date.now());
+  if (before !== recentRequests.length) queueRecentRequestHistoryWrite();
+  // 이전 기준이 만료되었거나 기록을 지운 경우 전체를 다시 보낸다.
+  const index = latestId ? recentRequests.findIndex((entry) => entry.id === latestId) : -1;
+  return { total: recentRequests.length, requests: recentRequests.slice(0, index < 0 ? undefined : index) };
 }
 
 export async function clearRecentProxyRequests(): Promise<void> {
@@ -342,7 +402,7 @@ async function handleInterceptClient(
   mockEnabled: boolean,
   mockPort: number,
   upstreamPort: number,
-  setOutcome: SetRequestOutcome,
+  { setOutcome, readPage }: RequestTracker,
 ): Promise<void> {
   const access = classifyRequest(clientReq);
   if (access === "denied" || (access === "linked" && !mockEnabled)) {
@@ -354,8 +414,10 @@ async function handleInterceptClient(
     setOutcome({ result: "error", mockFailure: "too-large" });
     return;
   }
+  readPage?.(body);
   const mock = mockEnabled && shouldTryMock(clientReq) ? await fetchMockResponse(clientReq, body, mockPort) : null;
   const responseHeaders = { ...mock?.headers };
+  const folderPath = takeMockMetadata(responseHeaders, "history-folder");
   const failure = takeMockMetadata(responseHeaders, "mock-failure");
   const mockFailure = isMockFailure(failure) ? failure
     : !mockEnabled ? "disabled"
@@ -374,7 +436,7 @@ async function handleInterceptClient(
     tranId = (await readRequestKeys(clientReq.headers, url, body)).tranId;
   }
   if (clientRes.destroyed) return;
-  const details = { tranId, mockFailure };
+  const details = { tranId, mockFailure, folderPath };
   let selection: { apiName?: string; candidateFolders: Array<{ folderName: string; name: string }> } | undefined;
 
   if (mock) {
@@ -466,11 +528,11 @@ export async function applyInterceptGatewayFromConfig(): Promise<void> {
   const mockEnabled = Boolean(config.proxyServer.enabled);
 
   const serve: http.RequestListener = (req, res) => {
-    const setOutcome = trackRequest(req, res);
-    void handleInterceptClient(req, res, mockEnabled, mockPort, upstreamPort, setOutcome).catch((err: unknown) => {
+    const tracker = trackRequest(req, res);
+    void handleInterceptClient(req, res, mockEnabled, mockPort, upstreamPort, tracker).catch((err: unknown) => {
       if (res.destroyed) return;
       gatewayLastError = err instanceof Error ? err.message : String(err);
-      setOutcome({ result: "error", mockFailure: "internal", error: gatewayLastError });
+      tracker.setOutcome({ result: "error", mockFailure: "internal", error: gatewayLastError });
       if (res.headersSent) {
         res.destroy();
         return;
