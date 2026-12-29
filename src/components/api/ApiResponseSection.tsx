@@ -25,8 +25,10 @@ export interface ApiResponseSectionProps {
   className?: string;
   checkedValue: string;
   setCheckedValue: Dispatch<SetStateAction<string>>;
-  activeValue?: string;
+  activeItem?: Pick<ApiResponseItem, "value" | "label">;
   onApplyActiveResponse: (item: ApiResponseItem) => void | Promise<void>;
+  onClearActiveResponse: (value: string) => void | Promise<void>;
+  loadingSelection: boolean;
   applyBusy?: boolean;
   /** 디스크에 저장된 응답만 삭제 (내장 템플릿 제외) */
   onDeletePersistedResponse?: (item: ApiResponseItem) => void | Promise<void>;
@@ -73,8 +75,10 @@ export default function ApiResponseSection({
   className = "",
   checkedValue,
   setCheckedValue,
-  activeValue,
+  activeItem,
   onApplyActiveResponse,
+  onClearActiveResponse,
+  loadingSelection,
   applyBusy = false,
   onDeletePersistedResponse,
 }: ApiResponseSectionProps): React.JSX.Element {
@@ -83,16 +87,14 @@ export default function ApiResponseSection({
   const localResponses = filterApiResponses(groups.localResponses, query);
   const testResponses = filterApiResponses(groups.testResponses, query);
   const errorResponses = filterApiResponses(groups.errorResponses, query);
-  const visible = [...localResponses, ...testResponses, ...errorResponses];
-  // 검색 결과 밖의 응답을 실수로 적용하지 않도록 화면에 보이는 선택만 허용한다.
-  const selectedItem = visible.find((item) => item.value === checkedValue);
-  const isActiveSelection = Boolean(selectedItem && activeValue === selectedItem.value);
+  const hasResults = localResponses.length + testResponses.length + errorResponses.length > 0;
+  const activeValue = activeItem?.value;
 
   const onEdit = (item: ApiResponseItem): void => {
     const type = item.type === "local" ? "default" : item.type;
     navigateApp(getApiEditorHref(api.project.id, api.endpoint, type, item.value));
   };
-  const listProps = { checkedValue, setCheckedValue, activeValue, onApplyActiveResponse, applyBusy, onDeletePersistedResponse, onEdit };
+  const listProps = { checkedValue, setCheckedValue, activeValue, onApplyActiveResponse, applyBusy, loadingSelection, onDeletePersistedResponse, onEdit };
 
   return (
     <div className={`mx-auto w-full max-w-[1600px] space-y-5 ${className}`}>
@@ -102,21 +104,35 @@ export default function ApiResponseSection({
           type="search"
           size="small"
           aria-label="응답 검색"
-          placeholder="응답 이름, 설명, 쿼리 조건 검색"
+          placeholder="응답 이름, 설명, 조건 검색"
           className="ml-auto max-w-[300px] min-w-0 flex-[1_1_280px]"
           value={query}
           onChange={(event) => setQuery(event.target.value)}
         />
       </div>
       <ApiResponseStatus
-        title={selectedItem?.label ?? (visible.length ? "응답을 선택해 주세요" : "검색 결과가 없습니다")}
-        status={isActiveSelection ? "사용 중" : (selectedItem?.description ?? "")}
-        hasSelectedResponse={Boolean(selectedItem)}
-        isActiveResponse={isActiveSelection}
+        title={loadingSelection ? "응답 설정 확인 중" : (activeItem?.label ?? "자동 선택")}
+        status={loadingSelection ? "" : activeItem ? "사용 중" : "요청 본문과 일치하는 응답을 먼저 찾고, 없으면 URL 쿼리와 기본 응답을 확인합니다."}
+        isActiveResponse={Boolean(activeItem)}
+        action={
+          activeItem && (
+            <Btn
+              category="secondary"
+              variant
+              size="small"
+              width="auto"
+              disabled={applyBusy}
+              title="선택을 해제하고 요청에 맞춰 자동으로 응답합니다."
+              onClick={() => void onClearActiveResponse(activeItem.value)}
+            >
+              선택 해제
+            </Btn>
+          )
+        }
       />
       <div>
-        {!visible.length ? (
-          <p className="typo-body-2-normal text-label-neutral py-12 text-center">다른 검색어를 입력해 주세요.</p>
+        {!hasResults ? (
+          <p className="typo-body-2-normal text-label-neutral py-12 text-center">검색 결과가 없습니다. 다른 검색어를 입력해 주세요.</p>
         ) : (
           <div className="border-border-enabled rounded-3 bg-background-white grid grid-cols-1 gap-y-7 border p-7 lg:grid-cols-3">
             <ApiResponseColumn title="로컬 응답" onAdd={() => onAdd("default")} withDivider>

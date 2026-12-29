@@ -15,12 +15,12 @@ import Navigation from "@/components/shared/Navigation";
 
 // Libs
 import { activeResponseForDisplay } from "@/libs/projects/mock-selection";
-import { useMockSelectionConfig } from "@/libs/projects/use-mock-selection";
+import { useMockResponseSelection } from "@/libs/projects/use-mock-selection";
 import { navigateApp } from "@/libs/app-navigation";
 import type { ProjectApi } from "@/libs/projects/api-identity";
 import { getApiEditorHref } from "@/libs/projects/api-route";
 import type { ApiResponseEditorTypeKey, ApiResponseItem } from "@/libs/datadummy/api";
-import { clearStoredActiveApiResponseIfMatches, getApiResponseGroups, getApiResponseItem, getStoredActiveApiResponse, setStoredActiveApiResponse } from "@/libs/datadummy/api";
+import { getApiResponseGroups } from "@/libs/datadummy/api";
 import {
   deleteSavedApiResponse,
   formatSaveApiResponseUserError,
@@ -28,7 +28,7 @@ import {
   getProjectRouteSlug,
   clearMockActiveApiResponseIfMatches,
   loadStoredApiLatencyMs,
-  persistMockActiveApiResponse,
+  getSavedApiResponsesForProjectApi,
   setStoredApiLatencyMs,
 } from "@/libs/projects/store";
 
@@ -55,13 +55,11 @@ export default function ProjectApiPage({ api }: { api: ProjectApi }): React.JSX.
   const mainScrollRef = useRef<HTMLElement>(null);
   const [copyPrompt, setCopyPrompt] = useState<{ type: ApiResponseEditorTypeKey; sourceValue: string } | null>(null);
   const [chosenValue, setCheckedValue] = useState("");
-  const [deleteErrorNotice, setDeleteErrorNotice] = useState<{ open: boolean; message: string }>({ open: false, message: "" });
+  const [errorNotice, setErrorNotice] = useState<{ open: boolean; message: string }>({ open: false, message: "" });
   const [latencyInput, setLatencyInput] = useState("0");
   const [latencyApplyBusy, setLatencyApplyBusy] = useState(false);
   const [latencyAppliedHint, setLatencyAppliedHint] = useState<string | null>(null);
-  const [responseApplyBusy, setResponseApplyBusy] = useState(false);
   const latencyLoadSeqRef = useRef(0);
-  const responseApplyInFlightRef = useRef(false);
 
   useLayoutEffect(() => {
     mainScrollRef.current?.scrollTo(0, 0);
@@ -80,18 +78,22 @@ export default function ProjectApiPage({ api }: { api: ProjectApi }): React.JSX.
     })();
   }, [resolvedApiName]);
 
-  const config = useMockSelectionConfig();
-  const activeValue = activeResponseForDisplay(config, api);
-  const activeResponse = getStoredActiveApiResponse(api, activeValue);
-  const checkedValue = chosenValue && getApiResponseItem(api, chosenValue) ? chosenValue : (activeResponse.responseValue ?? "");
+  const { config, saving, updateSelection } = useMockResponseSelection((message) => setErrorNotice({ open: true, message }));
+  const rows = getSavedApiResponsesForProjectApi(project.id, endpoint.name);
+  const configuredValue = activeResponseForDisplay(config, api);
+  const activeItem = rows.find((row) => row.value === configuredValue);
+  // 라디오 선택은 적용 전 미리보기다. 자동 상태에서는 첫 응답을 임의로 체크하지 않는다.
+  const checkedValue = chosenValue && rows.some((row) => row.value === chosenValue) ? chosenValue : (activeItem?.value ?? "");
+
+  const changeSelection = async (value: string, action: "response" | "clear"): Promise<void> => {
+    if (await updateSelection(api, value, action)) setCheckedValue("");
+  };
 
   const explorerSubtext = `${endpoint.tran?.trim() || "—"} · ${endpoint.description?.trim() || "등록된 설명이 없습니다."}`;
 
   const requestNewResponse = (type: ApiResponseEditorTypeKey): void => {
     const defaults = getApiResponseGroups(api).localResponses;
-    const source = defaults.find((item) => item.value === activeValue)
-      ?? defaults.find((item) => !Object.keys(item.queryParams ?? {}).length)
-      ?? defaults[0];
+    const source = defaults.find((item) => item.value === activeItem?.value) ?? defaults.find((item) => !Object.keys(item.queryParams ?? {}).length) ?? defaults[0];
     if (!source) {
       navigateApp(getApiEditorHref(project.id, endpoint, type));
       return;
@@ -161,7 +163,7 @@ export default function ProjectApiPage({ api }: { api: ProjectApi }): React.JSX.
           showCloseBtn
           anchorMain
         />
-        <NoticeModal isOpen={deleteErrorNotice.open} onClose={() => setDeleteErrorNotice({ open: false, message: "" })} message={deleteErrorNotice.message} anchorMain />
+        <NoticeModal isOpen={errorNotice.open} onClose={() => setErrorNotice({ open: false, message: "" })} message={errorNotice.message} anchorMain />
         <ApiTabs api={api} />
         <main ref={mainScrollRef} className="min-h-0 min-w-0 flex-1 overflow-auto">
           <div className="border-border-enabled bg-background-white border-b">
@@ -183,7 +185,7 @@ export default function ProjectApiPage({ api }: { api: ProjectApi }): React.JSX.
           </div>
           <div className="min-w-0 px-6 pt-8 pb-[88px]">
             <div className="mx-auto w-full max-w-[1600px] space-y-6">
-              {!activeResponse.responseValue ? (
+              {!rows.length ? (
                 <>
                   {latencyField}
                   <EmptyApiJsonResponseState href={getApiEditorHref(project.id, endpoint, "test")} />
@@ -196,34 +198,21 @@ export default function ProjectApiPage({ api }: { api: ProjectApi }): React.JSX.
                   api={api}
                   checkedValue={checkedValue}
                   setCheckedValue={setCheckedValue}
-                  activeValue={activeValue}
-                  applyBusy={responseApplyBusy}
-                  onApplyActiveResponse={async (item: ApiResponseItem) => {
-                    if (responseApplyInFlightRef.current) return;
-                    responseApplyInFlightRef.current = true;
-                    setResponseApplyBusy(true);
-                    try {
-                      const applied = await persistMockActiveApiResponse(api, item.value);
-                      if (!applied.ok) {
-                        setDeleteErrorNotice({ open: true, message: `응답을 적용하지 못했습니다. (${applied.error})` });
-                        return;
-                      }
-                      setStoredActiveApiResponse(api, item.value);
-                    } finally {
-                      responseApplyInFlightRef.current = false;
-                      setResponseApplyBusy(false);
-                    }
-                  }}
+                  activeItem={activeItem}
+                  loadingSelection={!config}
+                  applyBusy={saving}
+                  onApplyActiveResponse={(item) => changeSelection(item.value, "response")}
+                  onClearActiveResponse={(value) => changeSelection(value, "clear")}
                   onDeletePersistedResponse={async (item: ApiResponseItem) => {
                     const result = await deleteSavedApiResponse(api, item.value);
                     if (!result.ok) {
-                      setDeleteErrorNotice({ open: true, message: formatSaveApiResponseUserError(result.error) });
+                      setErrorNotice({ open: true, message: formatSaveApiResponseUserError(result.error) });
                       return;
                     }
-                    clearStoredActiveApiResponseIfMatches(api, item.value);
+                    if (chosenValue === item.value) setCheckedValue("");
                     const cleared = await clearMockActiveApiResponseIfMatches(api, item.value);
                     if (!cleared.ok) {
-                      setDeleteErrorNotice({
+                      setErrorNotice({
                         open: true,
                         message: `응답은 삭제했지만 사용 설정을 정리하지 못했습니다. 다른 응답을 선택해 적용해 주세요. (${cleared.error})`,
                       });

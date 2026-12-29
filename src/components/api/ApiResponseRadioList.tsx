@@ -18,6 +18,7 @@ export interface ApiResponseRadioListProps {
   activeValue?: string;
   onApplyActiveResponse: (item: ApiResponseItem) => void | Promise<void>;
   applyBusy: boolean;
+  loadingSelection: boolean;
   onDeletePersistedResponse?: (item: ApiResponseItem) => void | Promise<void>;
 }
 
@@ -29,6 +30,7 @@ export default function ApiResponseRadioList({
   onEdit,
   onApplyActiveResponse,
   applyBusy,
+  loadingSelection,
   onDeletePersistedResponse,
 }: ApiResponseRadioListProps): React.JSX.Element {
   const [pendingDelete, setPendingDelete] = useState<ApiResponseItem | null>(null);
@@ -85,6 +87,7 @@ export default function ApiResponseRadioList({
               >
                 <Radio
                   name="api-detail-response"
+                  disabled={applyBusy}
                   className="min-w-0 flex-1 py-5 pl-3 [overflow-wrap:anywhere]"
                   label={item.label}
                   labelColorClassName={item.type === "error" ? "text-label-negative" : undefined}
@@ -117,8 +120,8 @@ export default function ApiResponseRadioList({
                       사용 중
                     </span>
                   ) : (
-                    <Btn width="auto" size="small" disabled={applyBusy} onClick={() => void onApplyActiveResponse(item)}>
-                      {applyBusy ? "적용 중" : "응답으로 사용"}
+                    <Btn width="auto" size="small" disabled={applyBusy || loadingSelection} onClick={() => void onApplyActiveResponse(item)}>
+                      응답으로 사용
                     </Btn>
                   )}
                 </div>

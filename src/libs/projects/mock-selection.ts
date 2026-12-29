@@ -35,6 +35,9 @@ export function configuredResponseValue(config: AppProxyConfig, projectId: strin
 
 export function activeResponseForDisplay(config: AppProxyConfig | null, { project, endpoint }: ProjectApi): string | undefined {
   if (!config) return undefined;
+  // 상품 경로로 선택되는 폴더는 다른 상품에 같은 트랜이 있어도 자체 지정을 해제할 수 있어야 한다.
+  const scoped = config.mockResponseValuesByApi?.[project.id]?.[endpoint.id];
+  if (project.importRoute && scoped !== undefined) return scoped ?? undefined;
   const folder = folderForTran(config.mockTranFolderSelections, endpoint.tran || endpoint.name) ?? config.proxyServer.servingFolderName;
   if (folder && folder !== (project.folderName ?? project.id)) return undefined;
   return configuredResponseValue(config, project.id, endpoint) ?? undefined;
@@ -68,6 +71,21 @@ export function applyMockSelectionChange(config: AppProxyConfig, change: unknown
   const key = transactionKey(tran);
   const others = Object.entries(config.mockTranFolderSelections ?? {}).filter(([candidate]) => transactionKey(candidate) !== key);
   config.mockTranFolderSelections = { ...Object.fromEntries(others), [tran]: folderName };
+}
+
+/** 폴더 전체나 다른 폴더에 저장된 동일 트랜의 선택은 유지한다. */
+export function forgetMockApi(config: AppProxyConfig, projectId: string, folderName: string, apiId: string, tran?: string): void {
+  const scoped = config.mockResponseValuesByApi?.[projectId];
+  if (scoped) {
+    delete scoped[apiId];
+    if (!Object.keys(scoped).length && config.mockResponseValuesByApi) delete config.mockResponseValuesByApi[projectId];
+  }
+  if (tran && config.mockTranFolderSelections) {
+    const key = transactionKey(tran);
+    for (const [candidate, folder] of Object.entries(config.mockTranFolderSelections)) {
+      if (folder === folderName && transactionKey(candidate) === key) delete config.mockTranFolderSelections[candidate];
+    }
+  }
 }
 
 export function forgetMockFolder(config: AppProxyConfig, projectId: string | undefined, folderName: string): void {

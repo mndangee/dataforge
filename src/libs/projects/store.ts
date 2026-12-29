@@ -1,5 +1,6 @@
 import type { FolderDeleteResult, FolderDeleteTarget } from "@/types/folder-deletion";
-import { applyMockSelectionChange, coerceResponseValues, forgetMockFolder, type MockSelectionChange } from "./mock-selection";
+import { applyMockSelectionChange, coerceResponseValues, forgetMockApi, forgetMockFolder, type MockSelectionChange } from "./mock-selection";
+import { responseConditionSignature, type ResponseCondition } from "./response-condition";
 import { legacyApiId, type ApiIdentity, type ProjectApi } from "./api-identity";
 import type { ProxyRequestRecord } from "@/types/proxy-request";
 import type { ApiEndpoint, AppProxyConfig, AppProxyInterceptGatewayConfig, LinkedClientEntry, MockActiveApiResponseRef, MockProfileType, Project } from "@/types";
@@ -372,7 +373,7 @@ export const PROJECT_API_RESPONSES_CHANGED_EVENT = "proxy-project-api-responses-
 export type SavedApiResponseEditorType = "default" | "test" | "error";
 
 /** `apis/responses-store.json` 행 (IPC·브라우저 저장 공통) */
-export interface SavedApiResponseRow {
+export interface SavedApiResponseRow extends ResponseCondition {
   id: string;
   value: string;
   label: string;
@@ -380,8 +381,6 @@ export interface SavedApiResponseRow {
   editorType: SavedApiResponseEditorType;
   sourceFilePath?: string;
   configuration: string;
-  /** 이 응답을 선택할 URL 쿼리 조건. 모든 키와 값이 일치해야 합니다. */
-  queryParams?: Record<string, string>;
   createdAt: string;
   updatedAt: string;
 }
@@ -393,6 +392,12 @@ const BROWSER_API_RESPONSES_STORAGE_KEY = "proxy-app-api-responses-v1";
 
 /** projectId → apiName(api 표시 이름) → 저장된 응답 목록 */
 const savedResponsesCache: Record<string, Record<string, SavedApiResponseRow[]>> = {};
+
+const linkedResponseStores = new WeakSet<Record<string, SavedApiResponseRow[]>>();
+
+export function hasLocalResponseFolder(projectId: string): boolean {
+  return linkedResponseStores.has(savedResponsesCache[projectId]);
+}
 
 /** preload `window.api.projects` 또는 `window.electron.ipcRenderer.invoke` 로 동일 IPC 사용 */
 interface ProjectsDiskApi {
@@ -427,6 +432,7 @@ interface ProjectsDiskApi {
       queryParams?: Record<string, string>;
       expectedUpdatedAt?: string;
       allowJson5Conversion?: boolean;
+      expectFolderSource?: boolean;
     },
     target?: ApiIdentity,
   ) => Promise<unknown>;
@@ -799,11 +805,6 @@ function coerceResponseQueryParams(raw: unknown): Record<string, string> {
   return out;
 }
 
-function responseQueryParamsSignature(params: Record<string, string> | undefined): string | null {
-  const entries = Object.entries(params ?? {}).sort(([a], [b]) => a.localeCompare(b));
-  return entries.length ? JSON.stringify(entries) : null;
-}
-
 function coerceSavedResponseRow(o: unknown): SavedApiResponseRow | null {
   if (!o || typeof o !== "object") return null;
   const r = o as Record<string, unknown>;
@@ -821,6 +822,7 @@ function coerceSavedResponseRow(o: unknown): SavedApiResponseRow | null {
     editorType,
     configuration: r.configuration,
     ...(typeof file?.relativePath === "string" ? { sourceFilePath: file.relativePath } : {}),
+    ...(r.folderCondition === true ? { folderCondition: true } : {}),
     ...(Object.keys(queryParams).length ? { queryParams } : {}),
     createdAt: typeof r.createdAt === "string" ? r.createdAt : new Date().toISOString(),
     updatedAt: typeof r.updatedAt === "string" ? r.updatedAt : new Date().toISOString(),
@@ -904,7 +906,7 @@ export async function refreshSavedResponsesFromDisk(projectId: string): Promise<
     return;
   }
   try {
-    let raw = (await disk.getResponsesStore(folder)) as { version?: number; byApiName?: unknown };
+    let raw = (await disk.getResponsesStore(folder)) as { version?: number; byApiName?: unknown; hasFolderSource?: boolean };
     let diskResponses = normalizeResponsesByApiName(raw?.byApiName ?? {});
 
     // preload 연결이 끊긴 버전에서 브라우저 저장소로 임시 저장된 응답을 디스크로 복구한다.
@@ -937,10 +939,11 @@ export async function refreshSavedResponsesFromDisk(projectId: string): Promise<
     }
 
     if (migrated) {
-      raw = (await disk.getResponsesStore(folder)) as { version?: number; byApiName?: unknown };
+      raw = (await disk.getResponsesStore(folder)) as { version?: number; byApiName?: unknown; hasFolderSource?: boolean };
       diskResponses = normalizeResponsesByApiName(raw?.byApiName ?? {});
     }
     if (!migrationFailed && Object.keys(browserResponses).length > 0) removeBrowserSavedResponsesForProject(projectId);
+    if (raw?.hasFolderSource) linkedResponseStores.add(diskResponses);
     savedResponsesCache[projectId] = diskResponses;
   } catch {
     savedResponsesCache[projectId] = {};
@@ -951,7 +954,7 @@ export async function refreshSavedResponsesFromDisk(projectId: string): Promise<
 export function formatSaveApiResponseUserError(code: string): string {
   if (code.startsWith("duplicate-query-condition:")) {
     const responseLabel = code.slice("duplicate-query-condition:".length).trim() || "이름 없는 응답";
-    return `「${responseLabel}」 응답이 같은 쿼리 조건을 사용하고 있습니다. 기존 응답의 조건을 수정하거나 다른 조건을 입력해 주세요.`;
+    return `「${responseLabel}」 응답이 같은 요청 조건을 사용하고 있습니다. 기존 응답의 조건을 수정하거나 다른 조건을 입력해 주세요.`;
   }
   const ko: Record<string, string> = {
     "not-found": "더미 폴더를 찾을 수 없습니다.",
@@ -963,9 +966,10 @@ export function formatSaveApiResponseUserError(code: string): string {
     "empty-value": "삭제할 응답이 지정되지 않았습니다.",
     "response-not-found": "삭제할 응답을 찾을 수 없습니다.",
     "delete-failed": "응답을 삭제하지 못했습니다.",
-    "duplicate-query-condition": "같은 쿼리 조건을 사용하는 응답이 이미 있습니다. 기존 응답의 조건을 수정하거나 다른 조건을 입력해 주세요.",
+    "duplicate-query-condition": "같은 요청 조건을 사용하는 응답이 이미 있습니다. 기존 응답의 조건을 수정하거나 다른 조건을 입력해 주세요.",
     "api-target-changed": "더미 폴더 또는 API가 변경되었습니다. 폴더에서 API를 다시 열어 주세요.",
-    "source-unavailable": "원본 JSON 파일을 찾거나 열 수 없습니다. 파일의 위치와 접근 권한을 확인해 주세요. 수정 내용은 저장되지 않았습니다.",
+    "source-unavailable": "원본 폴더나 JSON 파일을 열 수 없습니다. 위치와 접근 권한을 확인한 뒤 다시 저장해 주세요.",
+    "source-invalid-name": "트랜 ID를 JSON 파일명으로 사용할 수 없습니다. API 정보에서 길이와 특수문자를 확인해 주세요.",
     "source-changed": "원본 JSON 파일이 변경되어 저장을 중단했습니다. 편집한 내용과 원본을 비교해 주세요. 원본은 덮어쓰지 않았습니다.",
     "source-write-failed": "원본과 앱에 함께 저장하지 못했습니다. 원본 폴더의 쓰기 권한과 여유 공간을 확인해 주세요.",
     "source-invalid-json": "원본에는 10MB 이하의 JSON 객체 또는 객체 배열만 저장할 수 있습니다.",
@@ -1005,15 +1009,13 @@ export async function upsertSavedApiResponse(
     const proj = { ...(all[projectId] ?? {}) };
     const list = [...(proj[apiKey] ?? [])];
     const existing = input.value?.trim() || null;
+    const current = list.find((row) => row.value === existing);
     if (existing && input.expectedUpdatedAt) {
-      const current = list.find((row) => row.value === existing);
       if (!current || current.updatedAt !== input.expectedUpdatedAt) return { ok: false, error: "response-conflict" };
     }
     const queryParams = coerceResponseQueryParams(input.queryParams);
-    const querySignature = responseQueryParamsSignature(queryParams);
-    const duplicateQueryRow = querySignature
-      ? list.find((row) => row.value !== existing && responseQueryParamsSignature(row.queryParams) === querySignature)
-      : undefined;
+    const querySignature = responseConditionSignature({ queryParams, folderCondition: current?.folderCondition });
+    const duplicateQueryRow = querySignature ? list.find((row) => row.value !== existing && responseConditionSignature(row) === querySignature) : undefined;
     if (duplicateQueryRow) {
       return { ok: false, error: `duplicate-query-condition:${duplicateQueryRow.label || "이름 없는 응답"}` };
     }
@@ -1085,6 +1087,7 @@ export async function upsertSavedApiResponse(
         queryParams: input.queryParams,
         expectedUpdatedAt: input.expectedUpdatedAt,
         allowJson5Conversion: input.allowJson5Conversion,
+        expectFolderSource: hasLocalResponseFolder(projectId),
       },
       { projectId, apiId: endpoint.id },
     );
@@ -1158,7 +1161,7 @@ export async function deleteSavedApiResponse({ project, endpoint }: ProjectApi, 
   }
 }
 
-function cachedEndpoints(projectId: string): readonly ApiEndpoint[] {
+export function cachedEndpoints(projectId: string): readonly ApiEndpoint[] {
   if (Object.hasOwn(diskEndpointsCache, projectId)) return diskEndpointsCache[projectId] ?? [];
   if (typeof window === "undefined" || getProjectsApi()) return [];
   const rows = readBrowserApisRows(projectId).map(diskRowToEndpoint);
@@ -1489,11 +1492,23 @@ export async function deleteProjectApiEndpoint(projectId: string, apiId: string)
   const disk = getProjectsApi();
   if (!disk) {
     const items = readBrowserApisRows(projectId);
-    const next = items.filter((x) => x.id !== apiId);
-    if (next.length === items.length) return { ok: false, error: "api-not-found" };
+    const api = items.find((row) => row.id === apiId);
+    if (!api) return { ok: false, error: "api-not-found" };
+    const next = items.filter((row) => row.id !== apiId);
+    const responses = readAllBrowserResponsesMap();
+    const config = readBrowserAppProxyConfig();
+    const sharedTran = next.some((row) => row.tran === api.tran);
+    forgetMockApi(config, projectId, p.folderName ?? projectId, api.id, sharedTran ? undefined : api.tran);
+    if (responses[projectId]) {
+      delete responses[projectId][api.name];
+      if (!sharedTran && !next.some((row) => row.name === api.tran)) delete responses[projectId][api.tran];
+    }
     writeBrowserApisRows(projectId, next);
-    diskEndpointsCache[projectId] = next.map(diskRowToEndpoint);
-    notifyProjectApisChanged();
+    writeAllBrowserResponsesMap(responses);
+    writeBrowserAppProxyConfig(config);
+    projectsCache = [...getStoredProjects()];
+    await refreshProjectApisFromDisk(projectId);
+    notifyProjectsChanged();
     return { ok: true };
   }
 
@@ -1660,10 +1675,15 @@ export async function getProxyDiagnostics(): Promise<ProxyDiagnostics | null> {
 }
 
 /** 조회 실패와 정상적인 빈 기록을 구분해, 일시적 오류로 화면의 기록이 사라지지 않게 한다. */
-export async function getRecentProxyRequests(): Promise<ProxyRequestRecord[] | null> {
+export async function getRecentProxyRequests(previous: ProxyRequestRecord[] = []): Promise<ProxyRequestRecord[] | null> {
   if (typeof window === "undefined") return null;
   try {
     const projects = window.api?.projects;
+    if (previous.length && projects?.getRequestHistoryUpdates) {
+      const { requests, total } = await projects.getRequestHistoryUpdates(previous[0].id);
+      if (!requests.length && previous.length === total) return previous;
+      return requests.concat(previous.slice(0, total - requests.length));
+    }
     const result = projects?.getRecentProxyRequests
       ? await projects.getRecentProxyRequests()
       : await window.electron?.ipcRenderer?.invoke("mock-proxy:recentRequests");

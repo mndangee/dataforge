@@ -32,8 +32,22 @@ const projects = {
   clearApiMetadataSources: (folderName: string) => ipcRenderer.invoke("project-fs:clearApiMetadataSources", folderName),
   deleteApi: (folderName: string, apiId: string) => ipcRenderer.invoke("project-fs:deleteApi", folderName, apiId),
   getResponsesStore: (folderName: string) => ipcRenderer.invoke("project-fs:getResponsesStore", folderName),
-  upsertApiResponse: (folderName: string, apiName: string, payload: { value: string | null; label: string; description: string; editorType: string; configuration: string; queryParams?: Record<string, string>; expectedUpdatedAt?: string; allowJson5Conversion?: boolean }, target?: ApiIdentity) =>
-    ipcRenderer.invoke("project-fs:upsertApiResponse", folderName, apiName, payload, target),
+  upsertApiResponse: (
+    folderName: string,
+    apiName: string,
+    payload: {
+      value: string | null;
+      label: string;
+      description: string;
+      editorType: string;
+      configuration: string;
+      queryParams?: Record<string, string>;
+      expectedUpdatedAt?: string;
+      allowJson5Conversion?: boolean;
+      expectFolderSource?: boolean;
+    },
+    target?: ApiIdentity,
+  ) => ipcRenderer.invoke("project-fs:upsertApiResponse", folderName, apiName, payload, target),
   deleteApiResponse: (folderName: string, apiName: string, responseValue: string, target?: ApiIdentity) => ipcRenderer.invoke("project-fs:deleteApiResponse", folderName, apiName, responseValue, target),
   getAppProxyConfig: () => ipcRenderer.invoke("project-fs:getAppProxyConfig"),
   pickServerDirectory: () => ipcRenderer.invoke("project-fs:pickServerDirectory"),
@@ -75,7 +89,9 @@ const projects = {
     ipcRenderer.invoke("project-fs:setLinkedClients", payload),
   getMockProxyStatus: () => ipcRenderer.invoke("mock-proxy:status"),
   getProxyDiagnostics: () => ipcRenderer.invoke("mock-proxy:diagnostics"),
+  getHistoryApiNames: () => ipcRenderer.invoke("project-fs:historyApiNames"),
   getRecentProxyRequests: () => ipcRenderer.invoke("mock-proxy:recentRequests"),
+  getRequestHistoryUpdates: (latestId: string) => ipcRenderer.invoke("mock-proxy:historyUpdates", latestId),
   onRequestHistoryChanged: (listener: () => void) => {
     const handler = (): void => listener();
     ipcRenderer.on("mock-proxy:history-changed", handler);

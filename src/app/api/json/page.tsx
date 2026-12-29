@@ -13,11 +13,12 @@ import DeleteIcon from "@/assets/svg/DeleteIcon";
 
 // Libs
 import { getAppSearchParams, navigateApp } from "@/libs/app-navigation";
-import { API_RESPONSE_TYPE_OPTIONS, getApiResponseItem, setStoredActiveApiResponse } from "@/libs/datadummy/api";
+import { API_RESPONSE_TYPE_OPTIONS, getApiResponseItem } from "@/libs/datadummy/api";
 import { readApiResponseEditorDraft, removeApiResponseEditorDraft } from "@/libs/datadummy/editor-draft";
 import {
   formatSaveApiResponseUserError,
   getProjectRouteSlug,
+  hasLocalResponseFolder,
   persistMockActiveApiResponse,
   upsertSavedApiResponse,
 } from "@/libs/projects/store";
@@ -171,6 +172,7 @@ export default function ApiJsonPage({ api }: { api: ProjectApi }): React.JSX.Ele
   const initialConfiguration = isNewState
     ? (importedDraft?.configuration ?? copiedJson ?? "")
     : (selectedResponse?.configuration ?? "{}");
+  const conditionLabel = selectedResponse?.folderCondition ? "요청 본문 조건" : "쿼리 조건";
   const initialQueryParams = isNewState ? importedDraft?.queryParams : selectedResponse?.queryParams;
   const initialResponseType = importedDraft?.editorType ?? (selectedResponse?.type === "local" ? "default" : selectedResponse?.type) ?? sourceType;
   const [resourceTitle, setResourceTitle] = useState(initialResourceTitle);
@@ -181,7 +183,9 @@ export default function ApiJsonPage({ api }: { api: ProjectApi }): React.JSX.Ele
   const [responseType, setResponseType] = useState<(typeof API_RESPONSE_TYPE_OPTIONS)[number]>(
     API_RESPONSE_TYPE_OPTIONS.find((option) => option.type === initialResponseType) ?? API_RESPONSE_TYPE_OPTIONS[0],
   );
-  const sourceFilePath = responseType.type === "default" ? selectedResponse?.sourceFilePath : undefined;
+  const savedResponse = isNewState && savedRowRef.current.value ? getApiResponseItem(api, savedRowRef.current.value) : selectedResponse;
+  const sourceFilePath = responseType.type === "default" ? savedResponse?.sourceFilePath : undefined;
+  const createsLocalFile = isNewState && responseType.type === "default" && !savedRowRef.current.value && hasLocalResponseFolder(project.id);
   const [json5Action, setJson5Action] = useState<"save" | "apply" | null>(null);
   const [noticeMessage, showNotice] = useState("");
   const [returnAfterSave, setReturnAfterSave] = useState(false);
@@ -267,7 +271,7 @@ export default function ApiJsonPage({ api }: { api: ProjectApi }): React.JSX.Ele
     }
     const parsedQueryParams = parseQueryConditionRows(queryConditions);
     if (!parsedQueryParams.ok) {
-      showNotice("쿼리 조건의 키를 입력하고, 같은 키를 중복해서 사용할 수 없습니다.");
+      showNotice(`${conditionLabel}의 키를 입력하고 중복된 키가 없는지 확인해 주세요.`);
       return { ok: false };
     }
     const editorType = responseType.type === "test" ? "test" : responseType.type === "error" ? "error" : "default";
@@ -313,7 +317,6 @@ export default function ApiJsonPage({ api }: { api: ProjectApi }): React.JSX.Ele
           showNotice(`응답은 저장했지만 사용 설정을 적용하지 못했습니다.\n\n${applied.error}`);
           return;
         }
-        setStoredActiveApiResponse(api, saved.responseValue);
       }
       setReturnAfterSave(true);
     } finally {
@@ -417,6 +420,8 @@ export default function ApiJsonPage({ api }: { api: ProjectApi }): React.JSX.Ele
                         JSON 본문을 수정하면 원본 파일에도 저장됩니다.
                         <span className="mt-1 block break-all font-medium">{sourceFilePath}</span>
                       </>
+                    ) : createsLocalFile ? (
+                      <>저장하면 가져온 더미 폴더에 새 JSON 파일이 생깁니다. 기존 파일은 그대로 유지됩니다.</>
                     ) : "이 응답은 앱에만 저장됩니다."}
                   </p>
                 </div>
@@ -427,15 +432,15 @@ export default function ApiJsonPage({ api }: { api: ProjectApi }): React.JSX.Ele
                 </div>
 
                 <div className="border-border-week border-t pt-5">
-                  <button
-                    type="button"
-                    onClick={() => setQueryConditionsOpen((open) => !open)}
-                    className="flex w-full cursor-pointer items-center justify-between text-left"
-                  >
-                    <span className="typo-body-2-normal text-label-normal font-bold">쿼리 조건 <span className="text-label-assistant font-normal">(선택)</span></span>
+                  <button type="button" onClick={() => setQueryConditionsOpen((open) => !open)} className="flex w-full cursor-pointer items-center justify-between text-left">
+                    <span className="typo-body-2-normal text-label-normal font-bold">
+                      {conditionLabel} <span className="text-label-assistant font-normal">(선택)</span>
+                    </span>
                     <span className={`text-label-assistant transition-transform ${queryConditionsOpen ? "rotate-180" : ""}`}>⌄</span>
                   </button>
-                  <p className="typo-caption-1 text-label-assistant mt-2">조건이 없으면 기본 응답으로 사용됩니다.</p>
+                  <p className="typo-caption-1 text-label-assistant mt-2">
+                    {selectedResponse?.folderCondition ? "자동 선택 시 요청 본문의 키와 값을 확인합니다." : "자동 선택 시 URL의 쿼리 값을 확인합니다."}
+                  </p>
 
                   {queryConditionsOpen ? (
                     <div className="mt-4 space-y-3">
@@ -456,7 +461,7 @@ export default function ApiJsonPage({ api }: { api: ProjectApi }): React.JSX.Ele
                           />
                           <Btn
                             appearance="icon"
-                            aria-label="쿼리 조건 삭제"
+                            aria-label={`${conditionLabel} 삭제`}
                             onClick={() => setQueryConditions((rows) => rows.filter((item) => item.id !== row.id))}
                             className="border-border-enabled text-label-assistant hover:text-label-negative flex h-8 w-8 items-center justify-center rounded-lg border transition-colors"
                           >
@@ -477,7 +482,7 @@ export default function ApiJsonPage({ api }: { api: ProjectApi }): React.JSX.Ele
                         {queryConditionCount == null
                           ? "조건 키를 입력하고 중복된 키가 없는지 확인해 주세요."
                           : queryConditionCount > 0
-                            ? `조건 ${queryConditionCount}개 · 요청 값이 모두 일치할 때 사용됩니다.`
+                            ? `조건 ${queryConditionCount}개 · 자동 선택 시 모두 일치해야 합니다.`
                             : "추가된 조건이 없습니다."}
                       </p>
                     </div>
@@ -514,7 +519,7 @@ export default function ApiJsonPage({ api }: { api: ProjectApi }): React.JSX.Ele
             </div>
             <div className="flex flex-wrap items-center justify-end gap-3">
               <p className="typo-caption-1 text-label-assistant mr-2 hidden max-w-[360px] text-right 2xl:block">
-                응답으로 사용하면 다음 요청부터 적용됩니다.
+                응답으로 사용하면 선택을 해제할 때까지 이 응답을 우선합니다.
               </p>
               <Btn
                 category="secondary"

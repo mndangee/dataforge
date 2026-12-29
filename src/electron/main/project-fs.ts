@@ -1,4 +1,5 @@
-import { applyMockSelectionChange, coerceResponseValues, forgetMockFolder, transactionKey } from "../../libs/projects/mock-selection";
+import { responseConditionSignature, type ResponseCondition } from "../../libs/projects/response-condition";
+import { applyMockSelectionChange, coerceResponseValues, forgetMockApi, forgetMockFolder, transactionKey } from "../../libs/projects/mock-selection";
 import { finishLegacyMigrationAfterReset, migrateBrowserFoldersOnce, rememberFolderDeletion, type BrowserFolderCheckpoint } from "./legacy-user-data";
 import { isApiIdentity, legacyApiId } from "../../libs/projects/api-identity";
 import { createHash, randomUUID } from "crypto";
@@ -10,7 +11,7 @@ import { basename, dirname, join, relative, sep } from "path";
 
 import { checkEntry, checkProjectLayout, copyImportTree, importJournal, isSafeProjectFolderName, parseImportJournal, type ApiImportJournal } from "./project-paths";
 import { handle } from "./trusted-ipc";
-import { folderJson, MAX_IMPORT_JSON_BYTES, saveFolderJson, SourceError, validFolderJsonPath, type FolderJson } from "./folder-json";
+import { createFolderJson, folderJson, MAX_IMPORT_JSON_BYTES, saveFolderJson, SourceError, validFolderJsonPath, type FolderJson } from "./folder-json";
 import { app, BrowserWindow, dialog, ipcMain } from "electron";
 
 import type { FolderDeleteResult, FolderDeleteTarget } from "../../types/folder-deletion";
@@ -570,8 +571,12 @@ let configWrites: Promise<void> = Promise.resolve();
 
 function updateAppProxyConfigDisk(update: (current: AppProxyConfig) => AppProxyConfig): Promise<AppProxyConfig> {
   const write = configWrites.then(async () => {
-    const next = update(await readAppProxyConfigDisk());
+    const current = await readAppProxyConfigDisk();
+    const next = update(current);
     await writeJsonAtomically(getAppProxyConfigPath(), next);
+    if (current.proxyServer.upstreamServerWorkdir !== next.proxyServer.upstreamServerWorkdir || JSON.stringify(current.mockTranAliases) !== JSON.stringify(next.mockTranAliases)) {
+      historyNameCache = undefined;
+    }
     mockDataRevision += 1;
     return next;
   });
@@ -881,10 +886,10 @@ export async function readApisIndex(projectRoot: string): Promise<StoredApiEntry
 }
 
 // ID가 없는 호출은 기존 가져오기·마이그레이션 경로에서 사용한다.
-async function matchesResponseTarget(root: string, projectId: string, apiName: string, target: unknown): Promise<boolean> {
-  if (target === undefined) return true;
-  if (!isApiIdentity(target) || target.projectId !== projectId) return false;
-  return (await readApisIndex(root)).some((row) => row.id === target.apiId && row.name === apiName);
+async function resolveResponseTarget(root: string, projectId: string, apiName: string, target: unknown): Promise<StoredApiEntry | undefined | null> {
+  if (target === undefined) return undefined;
+  if (!isApiIdentity(target) || target.projectId !== projectId) return null;
+  return (await readApisIndex(root)).find((row) => row.id === target.apiId && row.name === apiName) ?? null;
 }
 
 async function writeApisIndex(projectRoot: string, items: StoredApiEntry[]): Promise<void> {
@@ -909,15 +914,13 @@ function serializeApisIndex(items: StoredApiEntry[]): string {
 
 const API_RESPONSES_STORE_VERSION = 1;
 
-export type ApiResponseRowDisk = {
+export type ApiResponseRowDisk = ResponseCondition & {
   id: string;
   value: string;
   label: string;
   description: string;
   editorType: "default" | "test" | "error";
   configuration: string;
-  queryParams?: Record<string, string>;
-  folderCondition?: boolean;
   folderVariant?: boolean;
   folderFile?: FolderJson | null;
   source?: { type: "server-dump" | "json-file"; id: string; fileName: string; contentHash?: string };
@@ -934,11 +937,6 @@ function coerceResponseQueryParams(raw: unknown): Record<string, string> | undef
     out[k] = value;
   }
   return Object.keys(out).length ? out : undefined;
-}
-
-function responseQueryParamsSignature(params: Record<string, string> | undefined): string | null {
-  const entries = Object.entries(params ?? {}).sort(([a], [b]) => a.localeCompare(b));
-  return entries.length ? JSON.stringify(entries) : null;
 }
 
 type ApiResponsesStoreFile = {
@@ -1343,10 +1341,13 @@ type JsonImportProjectGroup = {
   files: JsonImportFile[];
 };
 
-/** 트랜 디렉터리 바로 아래의 키/값.json만 조건으로 읽고 일반 하위 폴더는 별도로 유지한다. */
+function isTransaction(name: string): boolean {
+  return /^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*$/i.test(name);
+}
+
+/** 트랜 디렉터리 바로 아래의 키/값.json만 요청 본문 조건으로 읽고 일반 하위 폴더는 별도로 유지한다. */
 async function collectJsonImportProjectGroups(sourceDir: string, sourceName: string): Promise<JsonImportProjectGroup[]> {
   const groups = new Map<string, JsonImportProjectGroup>();
-  const isTransaction = (name: string): boolean => /^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*$/i.test(name);
 
   async function visit(directory: string): Promise<void> {
     const entries = await fs.readdir(directory, { withFileTypes: true });
@@ -1406,6 +1407,11 @@ function splitFolderImportFiles(
 } {
   const branchTrans = new Set<string>();
   for (const file of files) {
+    // 같은 폴더의 추가 로컬 응답을 별도 API로 만들지 않는다. 본문 조건의 값은 그대로 둔다.
+    if (!file.transaction && !file.condition) {
+      const additional = /^(.+)\.local-([2-9]|\d{2,})\.json$/i.exec(file.fileName);
+      if (additional) file.transaction = additional[1];
+    }
     const tran = file.condition?.tran ?? file.transaction;
     if (tran) branchTrans.add(normalizeTranIdKey(tran));
   }
@@ -1532,6 +1538,47 @@ async function collectApiMetadataEntriesFromDirs(dirs: string[], cache?: ImportM
     }
   }
   return [...pickedByTran.values()].sort((a, b) => a.order - b.order).map((x) => x.entry);
+}
+
+// 히스토리를 열 때만 이름을 보완한다. API 처리 중에는 원본 폴더를 탐색하지 않는다.
+type HistoryNamePair = [tranId: string, apiName: string];
+let historyNameCache: Promise<HistoryNamePair[]> | undefined;
+
+async function readHistoryApiNames(): Promise<HistoryNamePair[]> {
+  const folders = await listDiskProjects();
+  const ids = new Set(folders.map((folder) => folder.id));
+  const sources = new Set(folders.flatMap((folder) => folder.apiMetadataSources ?? []));
+  const roots = new Set<string>();
+  try {
+    const registry = JSON.parse(await fs.readFile(getImportSourceRegistryPath(), "utf8")) as ImportSourceRegistry;
+    for (const [path, row] of Object.entries(registry.sources)) {
+      if ((row.folderIds ?? [row.projectId]).some((id) => ids.has(id))) roots.add(row.root ?? path);
+    }
+  } catch {
+    // 직접 만든 폴더에는 원본 경로가 없다.
+  }
+  const names: HistoryNamePair[] = [];
+  const add = (entries: ApiMetadataEntry[]): void => {
+    for (const { tranId, key } of entries) if (isValidApiKey(key)) names.push([tranId, key]);
+  };
+  for (const path of sources) {
+    try {
+      const file = await fs.lstat(path);
+      if (file.isFile() && file.size <= MAX_IMPORT_JSON_BYTES) add(parseApiMetadataEntries(await fs.readFile(path, "utf8")));
+    } catch {
+      // 삭제되거나 이동한 API 정보 파일은 건너뛴다.
+    }
+  }
+  const config = await readAppProxyConfigDisk();
+  for (const entry of Object.entries(config.mockTranAliases ?? {})) names.push(entry);
+  const workdir = config.proxyServer.upstreamServerWorkdir?.trim();
+  if (workdir) roots.add(workdir);
+  const cache: ImportMetadataCache = new Map();
+  for (const root of roots) {
+    const dirs = await expandMetadataSearchDirs(ancestorDirsScanOrderForInterfaces(root, 5));
+    add(await collectApiMetadataEntriesFromDirs(dirs, cache));
+  }
+  return names;
 }
 
 function pickInterfaceForFileStem(entries: ApiMetadataEntry[], fallbackApiKey: string): ApiMetadataEntry | undefined {
@@ -2226,14 +2273,14 @@ async function folderStamp(root: string): Promise<string> {
 }
 
 // 기존 파일을 못 읽는 경우 빈 목록으로 간주하면 테스트 응답이 지워질 수 있다.
-async function readRefreshFolder(project: ProjectManifest): Promise<RefreshFolder> {
-  if (!isSafeProjectFolderName(project.folderName)) throw new Error("invalid-folder");
-  const root = join(getProjectsRoot(), project.folderName);
-  const manifest = await readManifest(root);
-  if (!manifest || manifest.id !== project.id) throw new Error("invalid-folder");
-  const stamp = await folderStamp(root);
+async function readCheckedApiFiles(root: string, allowMissingStore = false): Promise<{ apis: StoredApiEntry[]; store: ApiResponsesStoreFile }> {
   const index: unknown = JSON.parse(await fs.readFile(join(root, "apis/index.json"), "utf8"));
-  const store = JSON.parse(await fs.readFile(join(root, "apis/responses-store.json"), "utf8")) as ApiResponsesStoreFile;
+  const raw = await fs.readFile(join(root, "apis/responses-store.json"), "utf8").catch((error: NodeJS.ErrnoException) => {
+    // 응답을 한 번도 추가하지 않은 빈 폴더에는 파일이 없다.
+    if (allowMissingStore && error.code === "ENOENT") return null;
+    throw error;
+  });
+  const store: ApiResponsesStoreFile = raw === null ? { version: API_RESPONSES_STORE_VERSION, byApiName: {} } : JSON.parse(raw);
   if (!Array.isArray(index) || store.version !== API_RESPONSES_STORE_VERSION || !store.byApiName || typeof store.byApiName !== "object"
     || Array.isArray(store.byApiName) || !Object.values(store.byApiName).every(Array.isArray)) throw new Error("invalid-store");
   const apis = index.map((item) => {
@@ -2241,6 +2288,16 @@ async function readRefreshFolder(project: ProjectManifest): Promise<RefreshFolde
     if (!api) throw new Error("invalid-api");
     return api;
   });
+  return { apis, store };
+}
+
+async function readRefreshFolder(project: ProjectManifest): Promise<RefreshFolder> {
+  if (!isSafeProjectFolderName(project.folderName)) throw new Error("invalid-folder");
+  const root = join(getProjectsRoot(), project.folderName);
+  const manifest = await readManifest(root);
+  if (!manifest || manifest.id !== project.id) throw new Error("invalid-folder");
+  const stamp = await folderStamp(root);
+  const { apis, store } = await readCheckedApiFiles(root);
   const restoredLinks = Object.values(store.byApiName).some((rows) => rows.some((row) => legacyFolderJsonPath(manifest, row)))
     && Boolean((await findFolderSource(manifest))?.legacy);
   if (restoredLinks) restoreLegacyFolderFiles(manifest, store);
@@ -2562,6 +2619,7 @@ async function rememberImportedSourceFolder(
   const folderIds = summary ? (projects ?? [project]).map((item) => item.id) : [];
   registry.sources[key] = { projectId: project.id, projectName: project.name, folderIds, root: importSourcePath };
   await writeJsonAtomically(getImportSourceRegistryPath(), registry);
+  historyNameCache = undefined;
 }
 
 // 예전 폴더는 목록을 불러올 때 묶음별 ID를 한 번만 확인한다.
@@ -3050,6 +3108,7 @@ async function deleteProjectFolders(targets: FolderDeleteTarget[]): Promise<Fold
   }
 
   if (removed.length) {
+    historyNameCache = undefined;
     // 삭제된 폴더를 즉시 응답 후보에서 제외한다. 설정 정리 실패로 삭제 결과를 뒤집지 않는다.
     mockDataRevision += 1;
     try {
@@ -3066,6 +3125,14 @@ async function deleteProjectFolders(targets: FolderDeleteTarget[]): Promise<Fold
 }
 
 export function registerProjectFsIpc(): void {
+  ipcMain.removeHandler("project-fs:historyApiNames");
+  handle("project-fs:historyApiNames", () => {
+    historyNameCache ??= readHistoryApiNames().catch(() => {
+      historyNameCache = undefined;
+      return [];
+    });
+    return historyNameCache;
+  });
   ipcMain.removeHandler("project-fs:list");
   ipcMain.removeHandler("project-fs:create");
   ipcMain.removeHandler("project-fs:updateFavorite");
@@ -3148,6 +3215,7 @@ export function registerProjectFsIpc(): void {
     if (valid.length === 0) return { ok: false as const, error: "no-interface-data" };
     const nextManifest = { ...manifest, apiMetadataSources: valid, updatedAt: new Date().toISOString() };
     await fs.writeFile(join(projectRoot, "project.json"), JSON.stringify(nextManifest, null, 2), "utf-8");
+    historyNameCache = undefined;
     return { ok: true as const, paths: valid, remembered: false as const };
   });
 
@@ -3160,6 +3228,7 @@ export function registerProjectFsIpc(): void {
 
     const { apiMetadataSources, ...manifestWithoutSources } = manifest;
     if (!apiMetadataSources?.length) return { ok: true as const, cleared: false as const };
+    historyNameCache = undefined;
     await fs.writeFile(
       join(projectRoot, "project.json"),
       JSON.stringify({ ...manifestWithoutSources, updatedAt: new Date().toISOString() } satisfies ProjectManifest, null, 2),
@@ -3291,6 +3360,7 @@ export function registerProjectFsIpc(): void {
       const projectsRoot = getProjectsRoot();
       await fs.rm(projectsRoot, { recursive: true, force: true });
       responseFiles.clear();
+      historyNameCache = undefined;
       await fs.mkdir(projectsRoot, { recursive: true });
       await Promise.all([
         fs.rm(getAppProxyConfigPath(), { force: true }),
@@ -3823,6 +3893,7 @@ export function registerProjectFsIpc(): void {
       }
       const text = sourceTexts.join("\n");
 
+      historyNameCache = undefined;
       const metadataLookup = buildTransactionMetadataLookup(parseApiMetadataEntries(text));
       const items = await readApisIndex(projectRoot);
       const store = await readApiResponsesStore(projectRoot);
@@ -3902,16 +3973,30 @@ export function registerProjectFsIpc(): void {
     const manifest = await readManifest(projectRoot);
     if (!manifest) return { ok: false as const, error: "not-found" };
 
-    const items = await readApisIndex(projectRoot);
-    const next = items.filter((x) => x.id !== id);
-    if (next.length === items.length) return { ok: false as const, error: "api-not-found" };
+    try {
+      const { apis, store } = await readCheckedApiFiles(projectRoot, true);
+      const api = apis.find((item) => item.id === id);
+      if (!api) return { ok: false as const, error: "api-not-found" };
+      const next = apis.filter((item) => item !== api);
+      if (next.some((item) => item.id === id || item.name === api.name)) return { ok: false as const, error: "delete-failed" };
 
-    const now = new Date().toISOString();
-    await writeApisIndex(projectRoot, next);
-    const nextManifest: ProjectManifest = { ...manifest, updatedAt: now };
-    await fs.writeFile(join(projectRoot, "project.json"), JSON.stringify(nextManifest, null, 2), "utf-8");
-
-    return { ok: true as const };
+      // 인덱스에 없는 키도 요청에서 조회하므로 응답 저장소와 사용 설정을 함께 정리한다.
+      const sharedTran = next.some((item) => transactionKey(item.tran) === transactionKey(api.tran));
+      delete store.byApiName[api.name];
+      if (!sharedTran && !next.some((item) => transactionKey(item.name) === transactionKey(api.tran))) {
+        delete store.byApiName[api.tran];
+      }
+      const nextManifest = { ...manifest, updatedAt: new Date().toISOString() };
+      await commitApiImportTransaction(projectRoot, next, store.byApiName, nextManifest, async () => {
+        await updateAppProxyConfigDisk((config) => {
+          forgetMockApi(config, manifest.id, fname, id, sharedTran ? undefined : api.tran);
+          return config;
+        });
+      });
+      return { ok: true as const };
+    } catch {
+      return { ok: false as const, error: "delete-failed" };
+    }
   });
 
   handle("project-fs:getResponsesStore", async (_e, folderName: unknown) => {
@@ -3925,8 +4010,9 @@ export function registerProjectFsIpc(): void {
     if (!manifest) return { version: API_RESPONSES_STORE_VERSION, byApiName: {} };
     const store = await readResponsesStoreFromDisk(await describeResponseStore(projectRoot));
     const needsLegacyLookup = Object.values(store.byApiName).some((rows) => rows.some((row) => row.folderFile === undefined));
-    if (needsLegacyLookup && (await findFolderSource(manifest))?.legacy) restoreLegacyFolderFiles(manifest, store);
-    return store;
+    const source = await findFolderSource(manifest);
+    if (needsLegacyLookup && source?.legacy) restoreLegacyFolderFiles(manifest, store);
+    return { ...store, hasFolderSource: Boolean(source) };
   });
 
   handle("project-fs:upsertApiResponse", async (_e, folderName: unknown, apiName: unknown, payload: unknown, target: unknown) => {
@@ -3950,12 +4036,11 @@ export function registerProjectFsIpc(): void {
     const projectRoot = join(root, fname);
     const manifest = await readManifest(projectRoot);
     if (!manifest) return { ok: false as const, error: "not-found" };
-    if (!(await matchesResponseTarget(projectRoot, manifest.id, api, target))) {
-      return { ok: false as const, error: "api-target-changed" };
-    }
+    const endpoint = await resolveResponseTarget(projectRoot, manifest.id, api, target);
+    if (endpoint === null) return { ok: false as const, error: "api-target-changed" };
 
     const store = await readApiResponsesStore(projectRoot);
-    const source = existingValue && target ? await findFolderSource(manifest) : null;
+    const source = endpoint && (existingValue || editorType === "default") ? await findFolderSource(manifest) : null;
     if (source?.legacy) restoreLegacyFolderFiles(manifest, store);
     const list = [...(store.byApiName[api] ?? [])];
     const index = list.findIndex((row) => row.value === existingValue);
@@ -3963,10 +4048,8 @@ export function registerProjectFsIpc(): void {
     if (existingValue && expectedUpdatedAt) {
       if (!previous || previous.updatedAt !== expectedUpdatedAt) return { ok: false as const, error: "response-conflict" };
     }
-    const querySignature = responseQueryParamsSignature(queryParams);
-    const duplicateQueryRow = querySignature
-      ? list.find((row) => row.value !== existingValue && responseQueryParamsSignature(row.queryParams) === querySignature)
-      : undefined;
+    const querySignature = responseConditionSignature({ queryParams, folderCondition: previous?.folderCondition });
+    const duplicateQueryRow = querySignature ? list.find((row) => row.value !== existingValue && responseConditionSignature(row) === querySignature) : undefined;
     if (duplicateQueryRow) {
       return { ok: false as const, error: `duplicate-query-condition:${duplicateQueryRow.label || "이름 없는 응답"}` };
     }
@@ -3987,20 +4070,39 @@ export function registerProjectFsIpc(): void {
     store.byApiName[api] = list;
     const nextManifest: ProjectManifest = { ...manifest, updatedAt: now };
     const file = previous?.folderFile;
-    if (file && editorType === "default" && target && (previous.editorType !== "default" || previous.configuration !== configuration)) {
-      if (!source) return { ok: false as const, error: "source-unavailable" };
+    const creating = !existingValue && editorType === "default" && endpoint !== undefined;
+    const editing = file && editorType === "default" && endpoint && (previous.editorType !== "default" || previous.configuration !== configuration);
+    if (!source && (editing || (creating && pl.expectFolderSource === true))) {
+      return { ok: false as const, error: "source-unavailable" };
+    }
+    if (source && (creating || editing)) {
+      const commit = async (next: FolderJson, write: () => Promise<void>): Promise<void> => {
+        updated.folderFile = next;
+        await commitApiImportTransaction(projectRoot, null, store.byApiName, nextManifest, write);
+      };
       try {
-        await saveFolderJson(
-          source.root,
-          file,
-          configuration,
-          (raw) => JSON.stringify(parseImportJson(raw), null, 2),
-          pl.allowJson5Conversion === true,
-          async (next, replace) => {
-            updated.folderFile = next;
-            await commitApiImportTransaction(projectRoot, null, store.byApiName, nextManifest, replace);
-          },
-        );
+        if (creating) {
+          const directory = manifest.importRoute?.directory ?? "";
+          const prefix = directory ? directory + "/" : "";
+          const tran = endpoint.tran.trim();
+          const paths = Object.values(store.byApiName).flatMap((rows) => rows.flatMap((row) => (row.folderFile ? [row.folderFile.relativePath] : [])));
+          // 기본 JSON이 상위에 있으면 그 옆에 쓴다. 트랜 하위의 조건 키 폴더에는 만들지 않는다.
+          const nested =
+            isTransaction(tran) &&
+            list.some((row) => row.folderFile?.relativePath.startsWith(prefix + tran + "/")) &&
+            !list.some((row) => row.folderFile?.relativePath === prefix + tran + ".json");
+          const dump =
+            !nested && /^[a-z][a-z0-9]*\.[a-z][a-z0-9]*$/i.test(tran) && Object.values(store.byApiName).some((rows) => rows.some((row) => row.source?.type === "server-dump"));
+          await createFolderJson(source.root, nested ? prefix + tran : directory, tran, configuration, paths, dump, async (next, write) => {
+            const fileName = basename(next.relativePath);
+            const meta = dump && parseServerDumpFileName(fileName);
+            if (meta) updated.source = { type: "server-dump", id: meta.sourceId, fileName };
+            else if (fileName !== tran + ".json") updated.folderVariant = true;
+            await commit(next, write);
+          });
+        } else if (file) {
+          await saveFolderJson(source.root, file, configuration, (raw) => JSON.stringify(parseImportJson(raw), null, 2), pl.allowJson5Conversion === true, commit);
+        }
       } catch (error) {
         return { ok: false as const, error: error instanceof SourceError ? error.code : "save-failed" };
       }
@@ -4026,7 +4128,7 @@ export function registerProjectFsIpc(): void {
     const projectRoot = join(root, fname);
     const manifest = await readManifest(projectRoot);
     if (!manifest) return { ok: false as const, error: "not-found" };
-    if (!(await matchesResponseTarget(projectRoot, manifest.id, api, target))) {
+    if ((await resolveResponseTarget(projectRoot, manifest.id, api, target)) === null) {
       return { ok: false as const, error: "api-target-changed" };
     }
 
