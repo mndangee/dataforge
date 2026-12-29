@@ -29,7 +29,7 @@
 | **앱 시작 시 디스크에서 목록 채우기** | `src/electron/renderer/App.tsx` → `hydrateProjects()` |
 | **프로젝트 생성 모달에서 저장 버튼** | `src/components/main/CreateProjectModal.tsx` → `addProject()` |
 | **카드에서 즐겨찾기·삭제** | `src/components/main/ProjectCard.tsx` → `updateProjectFavorite()`, `deleteProjects()` |
-| **API별 “지금 고른 응답” localStorage** | `src/libs/datadummy/api.ts` (`getStoredActiveApiResponse` / `setStoredActiveApiResponse`) |
+| **폴더별 API 응답 선택** | `src/libs/projects/mock-selection.ts` (`mockResponseValuesByApi`) |
 | **그 응답을 고를 때 저장하는 화면** | `src/app/api/page.tsx`, `src/app/api/json/page.tsx` |
 | **폴더 구조 설명(주석)** | `src/libs/project-fs/layout.ts` |
 
@@ -81,7 +81,7 @@
 ### 4.3 응답 저장과 원본 파일
 
 - 폴더의 JSON은 `apis/responses-store.json`에 로컬 응답으로 등록합니다. 원본의 상대 경로와 내용 해시를 응답마다 저장하고 선택한 상위 폴더와 작업 공간 ID를 앱의 `import-source-registry.json`에 기록합니다.
-- `project-fs:upsertApiResponse`에서 로컬 본문을 저장할 때 `folder-json.ts`가 경로와 원본 변경 여부를 검사합니다. 연결된 파일만 함께 갱신합니다. 직접 추가하거나 복사한 응답에는 원본 경로가 없습니다.
+- `project-fs:upsertApiResponse`에서 로컬 본문을 저장할 때 `folder-json.ts`가 경로와 원본 변경 여부를 검사합니다. 가져온 폴더에서 새 로컬 응답을 저장하면 상위 폴더와 하위 경로, API에 등록된 트랜 ID로 파일 위치를 결정합니다. 기존 경로와 겹치지 않게 파일을 생성하고 상대 경로와 내용 해시를 기록합니다. 같은 트랜의 추가 파일에는 `.local-2`부터 번호를 붙이고 서버 덤프는 다음 sourceId를 사용합니다. 파일 생성이 실패하면 앱의 저장도 되돌립니다. 직접 만든 빈 폴더와 테스트·에러 응답은 앱에만 저장합니다.
 - `persistMockActiveApiResponse`는 폴더와 API별 응답 선택을 앱 설정에 기록합니다. 응답을 선택하거나 삭제할 때 원본 JSON은 변경하지 않습니다.
 
 ---
@@ -117,9 +117,10 @@ UI 예: **`ProjectCard.tsx`** 의 삭제 버튼.
 ```
 
 ```
-[사용자] API 탐색에서 응답 선택
-    → api/page.tsx 또는 api/json/page.tsx
-    → setStoredActiveApiResponse → localStorage active-api-response:…
+[사용자] 응답으로 사용 또는 선택 해제
+    → persistMockActiveApiResponse 또는 clearMockActiveApiResponseIfMatches
+    → 앱 설정의 mockResponseValuesByApi[폴더 ID][API ID]에 응답 값 또는 null 저장
+    → null이면 구버전 선택도 무시하고 다음 요청부터 자동 선택
 ```
 
 ---

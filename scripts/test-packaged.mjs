@@ -46,6 +46,7 @@ async function verifyHistory(root, port) {
       signal: AbortSignal.timeout(5000),
     });
     assert.equal(response.status, 200);
+    assert.equal(response.headers.has("x-dummybridge-history-folder"), false);
     assert.equal((await response.json()).responseMessage.body.ok, true);
   }
   for (let i = 0; i < 100; i++) {
@@ -54,6 +55,10 @@ async function verifyHistory(root, port) {
       const { requests } = JSON.parse(raw);
       if (requests.length >= cases.length) {
         assert.ok(requests.every((row) => row.tranId === "DEMO.ITEM" && row.result === "mock"));
+        assert.ok(
+          requests.every((row) => row.folderPath === "Sample"),
+          "배포 파일의 응답 폴더 기록",
+        );
         assert.deepEqual(
           requests.map(({ method, path }) => [method, path]).reverse(),
           cases.map(([method, path]) => [method, path.startsWith(transaction) ? transaction : "/api"]),
