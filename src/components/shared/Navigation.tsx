@@ -2,9 +2,10 @@
 
 // React
 import Btn from "@/components/common/Btn";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 // Assets
+import ExpandArrowIcon from "@/assets/svg/ExpandArrowIcon";
 import FillStarIcon from "@/assets/svg/FillStarIcon";
 import StarIcon from "@/assets/svg/StarIcon";
 import ToggleNaviIcon from "@/assets/svg/ToggleNaviIcon";
@@ -19,7 +20,8 @@ import useInput from "@/hooks/useInput";
 // Libs
 import { filterApiResponses, getApiResponseGroups, type ApiResponseItem } from "@/libs/datadummy/api";
 import { getAppSearchParams } from "@/libs/app-navigation";
-import { getEndpointsForProject, getProjectHref, getProjectRouteSlug, getStoredProjects, PROJECT_APIS_CHANGED_EVENT, PROJECTS_CHANGED_EVENT } from "@/libs/projects/store";
+import { useFolderTree, type FolderNode } from "@/libs/projects/use-folder-tree";
+import { getEndpointsForProject, getProjectBySlug, getProjectHref, getStoredProjects, PROJECT_APIS_CHANGED_EVENT, PROJECTS_CHANGED_EVENT } from "@/libs/projects/store";
 
 // Types
 import type { Project } from "@/types";
@@ -82,9 +84,10 @@ function JsonEditorResponseNav({ api, searchQuery }: { api: ProjectApi; searchQu
 
 export default function Navigation({ activeProjectSlug = null, api, editingResponses = false }: NavigationProps): React.JSX.Element {
   const [isNavOpen, setIsNavOpen] = useState(true);
-  const [navProjects, setNavProjects] = useState<Project[]>([]);
-  /** 페이지 이동 없이 LNB 프로젝트 목록만 즐겨찾기로 좁힘 */
-  const [favoritesOnlyInNav, setFavoritesOnlyInNav] = useState(true);
+  const [navProjects, setNavProjects] = useState<Project[]>(getStoredProjects);
+  const activeProject = activeProjectSlug && !api ? getProjectBySlug(activeProjectSlug) : null;
+  // 전체 목록에서 즐겨찾기가 아닌 폴더를 열었을 때도 현재 위치를 보여 준다.
+  const [favoritesOnlyInNav, setFavoritesOnlyInNav] = useState(() => activeProject?.isFavorite ?? true);
   const [apisTick, setApisTick] = useState(0);
 
   const navSearchInput = useInput();
@@ -105,25 +108,27 @@ export default function Navigation({ activeProjectSlug = null, api, editingRespo
   }, [apiEndpointItems, isApiDetailRoute, navSearchInput.value]);
 
   const showProjectListInNav = !isApiJsonPage && !isApiDetailRoute;
-  const hasFavoriteProjects = navProjects.some((p) => p.isFavorite);
+  const hasFavoriteProjects = navProjects.some((project) => project.isFavorite);
+  const folderQuery = showProjectListInNav ? navSearchInput.value.trim().normalize("NFC").toLowerCase() : "";
   const projectsForNav = useMemo(() => {
-    const ordered = [...navProjects].sort(
-      (a, b) => Number(b.isFavorite) - Number(a.isFavorite) || new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime(),
-    );
-    const favoriteFiltered = showProjectListInNav && favoritesOnlyInNav && hasFavoriteProjects
-      ? ordered.filter((project) => project.isFavorite)
-      : ordered;
-    if (!showProjectListInNav) return favoriteFiltered;
-    const query = navSearchInput.value.trim().toLowerCase();
-    if (!query) return favoriteFiltered;
-    return favoriteFiltered.filter((project) =>
-      [project.name, project.description, project.folderName].some((value) => value?.toLowerCase().includes(query)),
-    );
-  }, [favoritesOnlyInNav, hasFavoriteProjects, navProjects, navSearchInput.value, showProjectListInNav]);
+    if (!showProjectListInNav) return [];
+    return navProjects.filter((project) => {
+      if (favoritesOnlyInNav && hasFavoriteProjects && !project.isFavorite) return false;
+      if (!folderQuery) return true;
+      const route = project.importRoute;
+      return [project.name, project.description, project.folderName, route?.directory, route?.rootName].some((value) =>
+        value?.normalize("NFC").toLowerCase().includes(folderQuery),
+      );
+    });
+  }, [favoritesOnlyInNav, hasFavoriteProjects, navProjects, folderQuery, showProjectListInNav]);
+  const { roots, isExpanded, toggleFolder } = useFolderTree(projectsForNav, Boolean(folderQuery));
+  const currentLink = useRef<HTMLAnchorElement>(null);
+  useLayoutEffect(() => {
+    if (!folderQuery) currentLink.current?.scrollIntoView({ block: "nearest" });
+  }, [activeProject?.id, isNavOpen, folderQuery, roots]);
 
   useEffect(() => {
     const load = (): void => setNavProjects(getStoredProjects());
-    load();
     window.addEventListener(PROJECTS_CHANGED_EVENT, load);
     return () => window.removeEventListener(PROJECTS_CHANGED_EVENT, load);
   }, []);
@@ -144,6 +149,55 @@ export default function Navigation({ activeProjectSlug = null, api, editingRespo
     return () => compact.removeEventListener("change", collapseForSmallWindow);
   }, []);
 
+  const renderFolder = (node: FolderNode, depth: number, parent: string): React.JSX.Element => {
+    const { id, name, project, children } = node;
+    const path = parent ? `${parent} / ${name}` : name;
+    const active = project && project.id === activeProject?.id;
+    const expanded = isExpanded(id);
+    const toggle = children.length ? (
+      <Btn
+        appearance={project ? "icon" : "text"}
+        className={
+          project
+            ? "rounded-3 hover:text-label-common h-8 w-7 text-gray-400 hover:bg-[#484848]"
+            : "flex h-[40px] min-w-0 flex-1 items-center text-left font-medium text-gray-300 disabled:opacity-100"
+        }
+        aria-label={`${name} 하위 폴더 ${expanded ? "접기" : "펼치기"}`}
+        aria-expanded={expanded}
+        title={path}
+        disabled={Boolean(folderQuery)}
+        onClick={() => toggleFolder(id)}
+      >
+        <span className="flex w-7 shrink-0 justify-center">
+          <ExpandArrowIcon className={`h-[6px] w-[10px] text-gray-400 ${expanded ? "" : "-rotate-90"}`} />
+        </span>
+        {!project && <span className="truncate">{name}</span>}
+      </Btn>
+    ) : null;
+    return (
+      <li key={id} className="min-w-0">
+        <div className={`typo-body-2-normal rounded-4 flex min-w-0 items-center pr-3 ${active ? "bg-[#13A4EC]/15 text-[#68CEFF]" : "text-label-common hover:bg-[#383838]"}`}>
+          {toggle ?? <span className="w-7 shrink-0" />}
+          {project && (
+            <a
+              ref={active ? currentLink : undefined}
+              href={getProjectHref(project)}
+              title={path}
+              aria-current={active ? "page" : undefined}
+              className="flex h-[40px] min-w-0 flex-1 items-center gap-3 font-medium no-underline"
+            >
+              <span className="truncate">{name}</span>
+              {project.isFavorite && <FillStarIcon className="h-[15px] w-[15px] shrink-0" />}
+            </a>
+          )}
+        </div>
+        {expanded && children.length > 0 && (
+          <ul className={depth < 6 ? "ml-4 border-l border-[#515151] pl-2" : ""}>{children.map((child) => renderFolder(child, depth + 1, path))}</ul>
+        )}
+      </li>
+    );
+  };
+
   return (
     <div
       className={`flex h-full max-h-full min-h-0 shrink-0 flex-col self-stretch overflow-hidden border-r bg-[#2D2D2D] transition-[width,padding] duration-200 ease-in-out ${
@@ -157,7 +211,7 @@ export default function Navigation({ activeProjectSlug = null, api, editingRespo
             <a href="/" className="text-label-assistant hover:text-label-common rounded-md p-2 transition-colors hover:bg-white/10" aria-label="홈">
               <NavigationTopHomeIcon className="h-[18px] w-[18px] shrink-0" />
             </a>
-            {showProjectListInNav ? (
+            {showProjectListInNav && hasFavoriteProjects ? (
               <Btn
                 appearance="icon"
                 aria-label="즐겨찾기 더미 폴더만 보기"
@@ -184,7 +238,7 @@ export default function Navigation({ activeProjectSlug = null, api, editingRespo
             <a href="/" className="text-label-assistant hover:text-label-common rounded-md p-1.5 transition-colors hover:bg-white/10" aria-label="홈">
               <NavigationTopHomeIcon className="h-[18px] w-[18px] shrink-0" />
             </a>
-            {showProjectListInNav ? (
+            {showProjectListInNav && hasFavoriteProjects ? (
               <Btn
                 appearance="icon"
                 aria-label="즐겨찾기 더미 폴더만 보기"
@@ -209,7 +263,9 @@ export default function Navigation({ activeProjectSlug = null, api, editingRespo
               onChange={navSearchInput.onChange}
               error={navSearchInput.error}
               width="100%"
-              placeholder={isApiDetailRoute ? "API 이름, 트랜, 설명 검색" : "검색"}
+              type={showProjectListInNav ? "search" : "text"}
+              aria-label={showProjectListInNav ? "내비게이션 폴더 검색" : undefined}
+              placeholder={showProjectListInNav ? "폴더 이름, 경로 검색" : isApiDetailRoute ? "API 이름, 트랜, 설명 검색" : "검색"}
             />
           </div>
 
@@ -247,32 +303,15 @@ export default function Navigation({ activeProjectSlug = null, api, editingRespo
                 )}
               </div>
             ) : (
-              projectsForNav.map((project) => {
-                const routeSlug = getProjectRouteSlug(project);
-                const activeNorm =
-                  activeProjectSlug == null
-                    ? null
-                    : (() => {
-                        try {
-                          return decodeURIComponent(activeProjectSlug);
-                        } catch {
-                          return activeProjectSlug;
-                        }
-                      })();
-                const isActive = activeNorm != null && (activeNorm === routeSlug || activeProjectSlug === routeSlug);
-                return (
-                  <a
-                    key={project.id}
-                    href={getProjectHref(project)}
-                    className={`typo-body-1-normal flex items-center gap-3 px-5 py-4 font-medium no-underline transition-colors ${
-                      isActive ? "bg-[#13A4EC]/10 text-[#13A4EC]" : "text-label-common hover:bg-blue-100/10"
-                    }`}
-                  >
-                    <span className="shrink-0">{project.isFavorite ? <FillStarIcon className="h-6 w-6" /> : <StarIcon className="text-label-assistant h-6 w-6" />}</span>
-                    <span className="min-w-0 truncate">{project.name}</span>
-                  </a>
-                );
-              })
+              <nav aria-label="더미 폴더 탐색" className="min-w-0">
+                {roots.length ? (
+                  <ul>{roots.map((node) => renderFolder(node, 0, ""))}</ul>
+                ) : (
+                  <p role="status" className="typo-body-2-normal px-3 py-6 text-center text-gray-300">
+                    검색과 일치하는 폴더가 없습니다.
+                  </p>
+                )}
+              </nav>
             )}
           </div>
 

@@ -33,6 +33,9 @@ export interface IProjectCardProps {
   searchMatch?: string;
   onOpenMatch?: () => void;
   matchesExpanded?: boolean;
+  onToggleApis?: () => void;
+  apisExpanded?: boolean;
+  matchedAction?: React.ReactNode;
 }
 
 export default function ProjectCard(props: IProjectCardProps): React.JSX.Element {
@@ -112,22 +115,44 @@ export default function ProjectCard(props: IProjectCardProps): React.JSX.Element
             </p>
           ) : null}
       </div>
-      <div className="typo-caption-1 text-label-assistant pointer-events-none col-start-2 sm:col-start-auto">API {props.apiCount ?? 0}개</div>
+      <div className="typo-caption-1 text-label-assistant col-start-2 sm:col-start-auto">
+        {props.onToggleApis && !selectionMode ? (
+          <Btn
+            appearance="text"
+            aria-expanded={props.apisExpanded}
+            aria-label={`${project.name} 트랜 목록 ${props.apisExpanded ? "접기" : "펼치기"}`}
+            className="text-label-neutral hover:text-label-primary inline-flex h-7 items-center gap-2 whitespace-nowrap"
+            onClick={(event) => {
+              event.stopPropagation();
+              props.onToggleApis?.();
+            }}
+          >
+            API {props.apiCount}개
+            <ExpandArrowIcon className={`h-2 w-3 shrink-0 ${props.apisExpanded ? "rotate-180" : ""}`} />
+          </Btn>
+        ) : (
+          <>API {props.apiCount ?? 0}개</>
+        )}
+      </div>
       <div className="typo-caption-1 text-label-assistant pointer-events-none col-start-2 truncate sm:col-start-auto">{formatProjectUpdatedLabel(project.updatedAt)}</div>
-      {!selectionMode ? <div className="relative z-10 col-start-3 row-start-1 flex items-center sm:col-start-auto sm:row-start-auto">
-        <Btn
-          appearance="icon"
-          aria-label="더미 폴더 삭제"
-          className="text-label-assistant hover:text-label-neutral flex h-7 w-7 shrink-0 items-center justify-center rounded bg-transparent"
-          onClick={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            props.onRequestDelete();
-          }}
-        >
-          <DeleteIcon />
-        </Btn>
-      </div> : null}
+      {!selectionMode ? (
+        <div className="relative z-10 col-start-3 row-start-1 flex items-center sm:col-start-auto sm:row-start-auto">
+          {props.matchedAction ?? (
+            <Btn
+              appearance="icon"
+              aria-label="더미 폴더 삭제"
+              className="text-label-assistant hover:text-label-neutral flex h-7 w-7 shrink-0 items-center justify-center rounded bg-transparent"
+              onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                props.onRequestDelete();
+              }}
+            >
+              <DeleteIcon />
+            </Btn>
+          )}
+        </div>
+      ) : null}
     </article>
   );
 }

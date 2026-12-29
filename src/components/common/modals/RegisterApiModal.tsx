@@ -1,7 +1,7 @@
 "use client";
 
 // React
-import { useEffect, useState, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 
 // Components
 import Btn from "@/components/common/Btn";
@@ -27,71 +27,57 @@ const METHOD_OPTIONS = [
   { value: "DELETE", type: "DELETE" },
 ];
 
-function methodOption(method: string) {
+function methodOption(method: string): (typeof METHOD_OPTIONS)[number] {
   return METHOD_OPTIONS.find((o) => o.type === method.toUpperCase()) ?? METHOD_OPTIONS[0];
 }
 
-export interface RegisterApiModalProps {
+type RegisterApiModalProps = {
   isOpen: boolean;
   onClose: () => void;
-  project: Project;
-  onRegistered?: () => void;
-  initialEndpoint?: ApiEndpoint | null;
+  onRegistered?: (project: Project, name: string) => void;
+} & ({ project: Project; projects?: never; initialEndpoint?: ApiEndpoint | null } | { projects: Project[]; project?: never; initialEndpoint?: never });
+
+export type { RegisterApiModalProps };
+
+function folderOptions(projects: Project[]): { id: string; value: string; searchText: string }[] {
+  const paths = projects.map((project) => {
+    const route = project.importRoute;
+    const path = route?.directory ? [route.rootName, route.directory].filter(Boolean).join("/") : project.name;
+    return { project, path };
+  });
+  const counts = new Map<string, number>();
+  for (const { path } of paths) counts.set(path, (counts.get(path) ?? 0) + 1);
+  return paths
+    .sort((a, b) => Number(b.project.isFavorite) - Number(a.project.isFavorite) || a.path.localeCompare(b.path, "ko", { numeric: true }))
+    .map(({ project, path }) => ({
+      id: project.id,
+      searchText: [project.name, project.folderName, path].join("\n"),
+      value: (project.isFavorite ? "★ " : "") + (counts.get(path) === 1 ? path : `${path} (${project.folderName ?? project.id})`),
+    }));
 }
 
-export default function RegisterApiModal({ isOpen, onClose, project, onRegistered, initialEndpoint }: RegisterApiModalProps) {
+export default function RegisterApiModal(props: RegisterApiModalProps): React.JSX.Element | null {
+  return props.isOpen ? <RegisterApiForm {...props} /> : null;
+}
+
+function RegisterApiForm({ onClose, project: fixedProject, projects, onRegistered, initialEndpoint }: RegisterApiModalProps): React.JSX.Element {
   const isEdit = Boolean(initialEndpoint?.id);
-  const [method, setMethod] = useState<{ value: string; type: string }>(METHOD_OPTIONS[0]);
-  const [apiName, setApiName] = useState("");
-  const [trans, setTrans] = useState("");
-  const [description, setDescription] = useState("");
+  const options = useMemo(() => folderOptions(projects ?? []), [projects]);
+  const [folderId, setFolderId] = useState(options.length === 1 ? options[0].id : "");
+  const project = fixedProject ?? projects?.find((item) => item.id === folderId);
+  const [saving, setSaving] = useState(false);
+  const [method, setMethod] = useState(() => methodOption(initialEndpoint?.method ?? "GET"));
+  const [apiName, setApiName] = useState(initialEndpoint?.name ?? "");
+  const [trans, setTrans] = useState(initialEndpoint?.tran ?? "");
+  const [description, setDescription] = useState(initialEndpoint?.description ?? "");
   const [nameError, setNameError] = useState(false);
   const [transError, setTransError] = useState(false);
   const [descriptionError, setDescriptionError] = useState(false);
   const [noticeOpen, setNoticeOpen] = useState(false);
   const [noticeMessage, setNoticeMessage] = useState("");
 
-  const reset = () => {
-    setMethod(METHOD_OPTIONS[0]);
-    setApiName("");
-    setTrans("");
-    setDescription("");
-    setNameError(false);
-    setTransError(false);
-    setDescriptionError(false);
-    setNoticeOpen(false);
-    setNoticeMessage("");
-  };
-
-  useEffect(() => {
-    if (!isOpen) return;
-    if (initialEndpoint?.id) {
-      setMethod(methodOption(initialEndpoint.method));
-      setApiName(initialEndpoint.name);
-      setTrans(initialEndpoint.tran ?? "");
-      setDescription(initialEndpoint.description ?? "");
-      setNameError(false);
-      setTransError(false);
-      setDescriptionError(false);
-    } else {
-      setMethod(METHOD_OPTIONS[0]);
-      setApiName("");
-      setTrans("");
-      setDescription("");
-      setNameError(false);
-      setTransError(false);
-      setDescriptionError(false);
-    }
-    setNoticeOpen(false);
-    setNoticeMessage("");
-  }, [isOpen, initialEndpoint?.id, initialEndpoint?.tran, initialEndpoint?.name, initialEndpoint?.method, initialEndpoint?.description]);
-
-  const handleClose = () => {
-    reset();
-    onClose();
-  };
-
-  const handleSubmit = async () => {
+  const handleSubmit = async (): Promise<void> => {
+    if (saving || !project) return;
     const n = apiName.trim();
     const transTrim = trans.trim();
     const desc = description.trim();
@@ -121,26 +107,45 @@ export default function RegisterApiModal({ isOpen, onClose, project, onRegistere
       description: desc,
       name: n,
     };
-    const res = isEdit ? await updateProjectApiEndpoint(project.id, initialEndpoint!.id, body) : await addProjectApiEndpoint(project.id, body);
-    if (!res.ok) {
-      setNoticeMessage(formatAddApiUserError(res.error));
-      setNoticeOpen(true);
-      return;
+    setSaving(true);
+    try {
+      const res = initialEndpoint?.id ? await updateProjectApiEndpoint(project.id, initialEndpoint.id, body) : await addProjectApiEndpoint(project.id, body);
+      if (!res.ok) {
+        setNoticeMessage(formatAddApiUserError(res.error));
+        setNoticeOpen(true);
+        return;
+      }
+      onClose();
+      onRegistered?.(project, n);
+    } finally {
+      setSaving(false);
     }
-    reset();
-    onRegistered?.();
-    onClose();
   };
 
   return (
     <>
       <NoticeModal isOpen={noticeOpen} onClose={() => setNoticeOpen(false)} message={noticeMessage} />
-      <Modal isOpen={isOpen} onClose={handleClose} size="medium" showCloseBtn anchorMain>
+      <Modal isOpen onClose={saving ? undefined : onClose} size="medium" showCloseBtn={!saving} anchorMain>
         <div className="px-8 pt-12 pb-8">
           <h2 className="typo-title-3 text-label-normal font-bold">{isEdit ? "API 수정" : "API 등록"}</h2>
           <p className="typo-body-2-normal text-label-assistant mt-2">표시된 필수 항목을 입력하면 더미 폴더의 API 목록에 반영됩니다.</p>
 
-          <div className="mt-8 space-y-6">
+          <div className="mt-6 space-y-5">
+            {projects && (
+              <DropDown
+                label="저장할 더미 폴더"
+                size="medium"
+                width="100%"
+                data={options}
+                checkedData={options.find((item) => item.id === folderId) ?? { value: "" }}
+                setCheckedData={(option: { id: string }) => setFolderId(option.id)}
+                placeHolder="더미 폴더를 선택해 주세요"
+                searchPlaceholder="폴더 이름 또는 경로 검색"
+                emptyText="검색과 일치하는 폴더가 없습니다."
+                readonly={saving}
+                required
+              />
+            )}
             <div className="flex flex-row items-start gap-4">
               <div className="flex min-w-0 flex-1 flex-col gap-3">
                 <RequiredLabel>API 이름</RequiredLabel>
@@ -203,10 +208,10 @@ export default function RegisterApiModal({ isOpen, onClose, project, onRegistere
           </div>
 
           <div className="mt-10 flex justify-center gap-3">
-            <Btn category="secondary" variant width={100} onClick={handleClose}>
+            <Btn category="secondary" variant width={100} disabled={saving} onClick={onClose}>
               취소
             </Btn>
-            <Btn category="primary" width={100} onClick={() => void handleSubmit()}>
+            <Btn category="primary" width={100} disabled={!project || saving} onClick={() => void handleSubmit()}>
               {isEdit ? "저장" : "등록"}
             </Btn>
           </div>
@@ -216,7 +221,7 @@ export default function RegisterApiModal({ isOpen, onClose, project, onRegistere
   );
 }
 
-function RequiredLabel({ children }: { children: ReactNode }) {
+function RequiredLabel({ children }: { children: ReactNode }): React.JSX.Element {
   return (
     <div className="typo-body-2-normal font-medium text-neutral-500">
       {children}
